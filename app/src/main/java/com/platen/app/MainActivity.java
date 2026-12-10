@@ -305,58 +305,25 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .show();
     }
 
-    /** Where the writing sits on the A4 page: top / middle / bottom and left / centre / right (remembered). */
+    /** How each line of writing sits on the A4 page: right, centre or left (remembered). */
     private void pickAlign(boolean video, boolean save) {
-        float dp = getResources().getDisplayMetrics().density;
-        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
-        box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = (int) (22 * dp);
-        box.setPadding(pad, (int) (8 * dp), pad, 0);
-        final android.widget.RadioGroup vert = group(box, "Up and down", new String[]{"Top", "Middle", "Bottom"},
-                prefs.getInt("envAlign", 1));
-        final android.widget.RadioGroup horiz = group(box, "Across", new String[]{"Left", "Centre", "Right"},
-                prefs.getInt("envSide", 1));
+        final int[] choice = {prefs.getInt("envSide", 1)};
+        // listed right to left, as the lines would line up
+        final int[] map = {2, 1, 0};
+        int checked = choice[0] == 2 ? 0 : choice[0] == 1 ? 1 : 2;
         new AlertDialog.Builder(this)
-                .setTitle("Writing on the page")
-                .setView(box)
+                .setTitle("Line up the writing")
+                .setSingleChoiceItems(new String[]{"Right", "Centre", "Left"}, checked, (d, w) -> choice[0] = map[w])
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Seal it", (d, w) -> {
-                    int a = checkedIndex(vert), sd = checkedIndex(horiz);
-                    prefs.edit().putInt("envAlign", a).putInt("envSide", sd).apply();
-                    makeEnvelope(video, save, a, sd);
+                    prefs.edit().putInt("envSide", choice[0]).apply();
+                    makeEnvelope(video, save, choice[0]);
                 })
                 .show();
     }
 
-    private android.widget.RadioGroup group(android.widget.LinearLayout parent, String title, String[] names, int checked) {
-        float dp = getResources().getDisplayMetrics().density;
-        android.widget.TextView label = new android.widget.TextView(this);
-        label.setText(title);
-        label.setTextSize(13);
-        label.setPadding(0, (int) (10 * dp), 0, (int) (2 * dp));
-        parent.addView(label);
-        android.widget.RadioGroup g = new android.widget.RadioGroup(this);
-        g.setOrientation(android.widget.RadioGroup.HORIZONTAL);
-        for (int i = 0; i < names.length; i++) {
-            android.widget.RadioButton r = new android.widget.RadioButton(this);
-            r.setText(names[i]);
-            r.setId(android.view.View.generateViewId());
-            r.setTag(i);
-            r.setPadding(0, 0, (int) (14 * dp), 0);
-            g.addView(r);
-            if (i == checked) r.setChecked(true);
-        }
-        parent.addView(g);
-        return g;
-    }
-
-    private static int checkedIndex(android.widget.RadioGroup g) {
-        android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
-        return v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
-    }
-
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save, int align, int side) {
+    private void makeEnvelope(boolean video, boolean save, int side) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
@@ -373,7 +340,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, align, side);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, side);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;

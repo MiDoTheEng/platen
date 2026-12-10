@@ -44,9 +44,9 @@ final class EnvelopeAnim {
     private final float ew = 820, eh = 580, flapH = 300;
     private final float ecx = W / 2f, ecy = H * 0.52f;
     private final boolean lamp;
-    private final int align, side;
+    private final int side;
 
-    private final Bitmap bg, sheet, sheetBack, envFront, envBack, flapOut, flapIn, packet;
+    private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
 
     private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -56,13 +56,9 @@ final class EnvelopeAnim {
     private final RectF rf = new RectF();
     private final LightingColorFilter envDim;
 
-    /**
-     * align: 0 top, 1 middle, 2 bottom; side: 0 left, 1 centre, 2 right — where the writing
-     * sits on the A4 page.
-     */
-    EnvelopeAnim(Bitmap page, boolean lamp, int align, int side) {
+    /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
+    EnvelopeAnim(Bitmap page, boolean lamp, int side) {
         this.lamp = lamp;
-        this.align = align;
         this.side = side;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
@@ -77,6 +73,7 @@ final class EnvelopeAnim {
         sheetBack = makeSheetBack(paper, grain);
         envFront = makeEnvFront(grain);
         envBack = makeEnvBack(grain);
+        envInside = makeEnvInside(grain);
         flapOut = makeFlap(grain, false);
         flapIn = makeFlap(grain, true);
         // the face of the folded letter is the same quarter that shows when the side fold opens
@@ -121,6 +118,7 @@ final class EnvelopeAnim {
                     proj(ecx - hw * cos, top, -hw * sin, 2);
                     proj(ecx - hw * cos, bot, -hw * sin, 4);
                     proj(ecx + hw * cos, bot, hw * sin, 6);
+                    quad(c, envInside, null, 0.7f - 0.3f * cos, true);
                     quad(c, envBack, null, 0.7f - 0.3f * cos, true);
                     float fh = flapOut.getHeight();
                     proj(ecx + hw * cos, top, hw * sin, 0);
@@ -147,16 +145,16 @@ final class EnvelopeAnim {
             c.translate(0, edy);
             c.rotate(erot, ecx, ecy);
             shadow(c, left, top, ew, eh, 1f);
+            fp.setColorFilter(envDim);
+            c.drawBitmap(envInside, left, top, fp); // the inside, seen through the V opening
+            fp.setColorFilter(null);
             if (theta > PI / 2) flap(c, left, top, theta);
             // the letter rising out of the opening, lying sideways
             float lift = clamp((t - T_RISE1) / (T_AWAY1 - T_RISE1));
             if (t > T_FLAP1 - 0.1f && (t < T_RISE1 || lift < 0.2f)) {
                 float k = easeInOut(clamp((t - (T_FLAP1 - 0.1f)) / (T_RISE1 - T_FLAP1 + 0.1f)));
                 float pTop = lerp(top + 40, top - qw + 70, k) - 90 * easeOut(clamp(lift / 0.2f));
-                c.save();
-                c.clipRect(0, -H, W, top + 2); // only what has left the envelope shows
-                packetSideways(c, ecx, pTop + qw / 2f, 0, 1f);
-                c.restore();
+                packetSideways(c, ecx, pTop + qw / 2f, 0, 1f); // seen through the opening
             }
             fp.setColorFilter(envDim);
             c.drawBitmap(envBack, left, top, fp);
@@ -387,51 +385,101 @@ final class EnvelopeAnim {
     }
 
     /**
-     * The A4 sheet with the writing on it. The writing is found in the page (its ink bounds),
-     * then placed at the top, middle or bottom, centred across; it shrinks only if it does not fit.
+     * The A4 sheet with the writing on it, starting at the top. Each line of writing is found in
+     * the page (rows that hold ink) and lined up on its own: left, centre or right. The writing
+     * shrinks only if its widest line or its height would not fit.
      */
     private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain) {
         int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.drawColor(paper);
-        Rect box = lamp ? null : inkBounds(page, paper);
-        Rect part = box != null ? box : new Rect(0, 0, page.getWidth(), page.getHeight());
-        float maxW = box != null ? w * 0.84f : w, maxH = box != null ? h * 0.86f : h;
-        float s = Math.min(1f, Math.min(maxW / part.width(), maxH / part.height()));
-        float dw = part.width() * s, dh = part.height() * s;
-        float mx = box != null ? w * 0.08f : 0;
-        float x = side == 0 ? mx : side == 2 ? w - mx - dw : (w - dw) / 2f;
-        float margin = box != null ? h * 0.08f : 0;
-        float y = align == 0 ? margin : align == 2 ? h - margin - dh : (h - dh) / 2f;
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        c.drawBitmap(page, part, new RectF(x, y, x + dw, y + dh), p);
+        java.util.List<Rect> lines = lamp ? null : inkLines(page, paper);
+        if (lines == null || lines.isEmpty()) { // lamp mode keeps the page as it was lit
+            float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
+            float dw = page.getWidth() * s, dh = page.getHeight() * s;
+            c.drawBitmap(page, null, new RectF((w - dw) / 2f, 0, (w + dw) / 2f, dh), p);
+        } else {
+            int top = lines.get(0).top, bottom = lines.get(lines.size() - 1).bottom, widest = 0;
+            for (Rect r : lines) widest = Math.max(widest, r.width());
+            float mx = w * 0.08f, my = h * 0.07f;
+            float s = Math.min(1f, Math.min((w - 2 * mx) / widest, (h - 2 * my) / (float) (bottom - top)));
+            for (Rect r : lines) {
+                float dw = r.width() * s, dh = r.height() * s;
+                float x = side == 0 ? mx : side == 2 ? w - mx - dw : (w - dw) / 2f;
+                float y = my + (r.top - top) * s;
+                c.drawBitmap(page, r, new RectF(x, y, x + dw, y + dh), p);
+            }
+        }
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
     }
 
-    /** The rectangle holding the writing (anything clearly darker than the paper), with a little room. */
-    private static Rect inkBounds(Bitmap page, int paper) {
+    /** Bands of rows that hold ink (anything clearly darker than the paper), each with its own width. */
+    private static java.util.List<Rect> inkLines(Bitmap page, int paper) {
         int w = page.getWidth(), h = page.getHeight();
         int l0 = (Color.red(paper) * 3 + Color.green(paper) * 6 + Color.blue(paper)) / 10;
         int[] row = new int[w];
-        int minX = w, maxX = -1, minY = h, maxY = -1;
+        int[] minX = new int[h], maxX = new int[h];
         for (int y = 0; y < h; y++) {
             page.getPixels(row, 0, w, 0, y, w, 1);
+            minX[y] = w;
+            maxX[y] = -1;
             for (int x = 0; x < w; x++) {
                 int v = row[x];
                 int l = (Color.red(v) * 3 + Color.green(v) * 6 + Color.blue(v)) / 10;
                 if (l < l0 - 55) {
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
+                    if (x < minX[y]) minX[y] = x;
+                    maxX[y] = x;
                 }
             }
         }
-        if (maxX < 0) return null;
-        int pad = 18;
-        return new Rect(Math.max(0, minX - pad), Math.max(0, minY - pad), Math.min(w, maxX + pad), Math.min(h, maxY + pad));
+        java.util.List<Rect> out = new java.util.ArrayList<>();
+        int gapJoin = 7, pad = 6;
+        int y = 0;
+        while (y < h) {
+            if (maxX[y] < 0) {
+                y++;
+                continue;
+            }
+            int y0 = y, y1 = y, x0 = minX[y], x1 = maxX[y];
+            int gap = 0;
+            for (y = y + 1; y < h; y++) {
+                if (maxX[y] < 0) {
+                    if (++gap > gapJoin) break;
+                } else {
+                    gap = 0;
+                    y1 = y;
+                    x0 = Math.min(x0, minX[y]);
+                    x1 = Math.max(x1, maxX[y]);
+                }
+            }
+            out.add(new Rect(x0, y0, x1 + 1, y1 + 1));
+        }
+        // dots and marks that sit apart from their letters (Arabic) join the nearest real line
+        if (out.size() > 1) {
+            int[] hs = new int[out.size()];
+            for (int i = 0; i < hs.length; i++) hs[i] = out.get(i).height();
+            int[] sorted = hs.clone();
+            java.util.Arrays.sort(sorted);
+            int median = sorted[sorted.length / 2];
+            for (int i = 0; i < out.size() && out.size() > 1; ) {
+                Rect r = out.get(i);
+                if (r.height() >= median * 0.45f) {
+                    i++;
+                    continue;
+                }
+                int gUp = i > 0 ? r.top - out.get(i - 1).bottom : Integer.MAX_VALUE;
+                int gDown = i < out.size() - 1 ? out.get(i + 1).top - r.bottom : Integer.MAX_VALUE;
+                int j = gUp <= gDown ? i - 1 : i + 1;
+                out.get(j).union(r);
+                out.remove(i);
+                if (j < i) i = Math.max(0, i - 1);
+            }
+        }
+        for (Rect r : out) r.set(Math.max(0, r.left - pad), Math.max(0, r.top - pad), Math.min(w, r.right + pad), Math.min(h, r.bottom + pad));
+        return out;
     }
 
     /** The other side of the sheet: blank, with the writing faintly showing through. */
@@ -637,15 +685,45 @@ final class EnvelopeAnim {
         s.setColor(0x22000000);
         c.drawPath(bot, s);
         s.clearShadowLayer();
-        s.setStrokeWidth(2);
-        s.setColor(0x1A000000);
-        c.drawLine(0, 0, w * 0.46f, h * 0.55f, s);
-        c.drawLine(w, 0, w * 0.54f, h * 0.55f, s);
         c.drawRect(0, 0, w, h, grainPaint(grain));
-        s.setColor(0x33000000); // the opening along the top edge
-        s.setStrokeWidth(3);
-        c.drawLine(0, 1.5f, w, 1.5f, s);
+        // the V-shaped opening of the pocket, cut out so the inside shows through
+        Path v = pocketOpening(w, h);
+        Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
+        cut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+        c.drawPath(v, cut);
+        s.setStrokeWidth(2.5f); // the paper edge along the opening
+        s.setColor(0x40000000);
+        s.setShadowLayer(4, 0, 2, 0x30000000);
+        c.drawPath(v, s);
+        s.clearShadowLayer();
         edge(c, w, h);
+        return b;
+    }
+
+    private static Path pocketOpening(float w, float h) {
+        Path v = new Path();
+        v.moveTo(-2, -2);
+        v.lineTo(w * 0.47f, h * 0.41f);
+        v.quadTo(w / 2f, h * 0.445f, w * 0.53f, h * 0.41f);
+        v.lineTo(w + 2, -2);
+        v.close();
+        return v;
+    }
+
+    /** The inside of the envelope (back of the front panel), shaded where the pocket overhangs. */
+    private Bitmap makeEnvInside(Bitmap grain) {
+        int w = Math.round(ew), h = Math.round(eh);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(0xFFE2DACD);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, h * 0.5f, 0x66000000, 0x10000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h * 0.5f, p);
+        p.setShader(new LinearGradient(0, 0, w * 0.2f, 0, 0x30000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w * 0.2f, h, p);
+        p.setShader(new LinearGradient(w, 0, w * 0.8f, 0, 0x30000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(w * 0.8f, 0, w, h, p);
+        c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
     }
 
