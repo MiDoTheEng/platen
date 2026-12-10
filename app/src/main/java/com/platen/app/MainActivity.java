@@ -283,13 +283,124 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Share page")
-                .setItems(new String[]{"As text", "As an image of the page", "Save image to gallery", "Copy text"}, (d, which) -> {
+                .setItems(new String[]{"As text", "As an image of the page", "Save image to gallery",
+                        "As a letter in an envelope (GIF or video)", "Copy text"}, (d, which) -> {
                     if (which == 0) shareText();
                     else if (which == 1) pickSize(this::shareImage);
                     else if (which == 2) pickSize(this::saveToGallery);
+                    else if (which == 3) pickEnvelope();
                     else copyText();
                 })
                 .show();
+    }
+
+    // ---------------------------------------------------------------- envelope animation
+
+    private void pickEnvelope() {
+        new AlertDialog.Builder(this)
+                .setTitle("Letter in an envelope")
+                .setItems(new String[]{"Video (MP4) · share", "GIF · share",
+                        "Video (MP4) · save to gallery", "GIF · save to gallery"}, (d, which) ->
+                        makeEnvelope(which == 0 || which == 2, which >= 2))
+                .show();
+    }
+
+    /** Builds the envelope animation off the main thread, then shares or saves it. */
+    private void makeEnvelope(boolean video, boolean save) {
+        if (editor == null) return;
+        final Bitmap page = editor.renderPage(560);
+        final int paper = editor.paperColor();
+        final boolean lamp = editor.isLamp();
+        final AlertDialog wait = new AlertDialog.Builder(this)
+                .setMessage(video ? "Sealing your letter… (about 10 seconds)" : "Sealing your letter…")
+                .setCancelable(false)
+                .show();
+        File dir = ShareProvider.dir(this);
+        File[] old = dir.listFiles();
+        if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        final File out = new File(dir, "letter-" + System.currentTimeMillis() + (video ? ".mp4" : ".gif"));
+        new Thread(() -> {
+            boolean ok;
+            try {
+                EnvelopeAnim anim = new EnvelopeAnim(page, paper, lamp);
+                if (video) AnimWriter.writeVideo(anim, out);
+                else AnimWriter.writeGif(anim, out);
+                ok = out.length() > 0;
+            } catch (Throwable e) {
+                ok = false;
+            }
+            page.recycle();
+            final boolean done = ok;
+            runOnUiThread(() -> {
+                try {
+                    wait.dismiss();
+                } catch (Exception ignored) {
+                }
+                if (!done) {
+                    Toast.makeText(this, "Couldn't make the animation", Toast.LENGTH_SHORT).show();
+                } else if (save) {
+                    saveMedia(out, video);
+                } else {
+                    Uri u = ShareProvider.uriFor(out);
+                    Intent i = new Intent(Intent.ACTION_SEND);
+                    i.setType(video ? "video/mp4" : "image/gif");
+                    i.putExtra(Intent.EXTRA_STREAM, u);
+                    i.setClipData(ClipData.newRawUri("letter", u));
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(i, "Send the letter"));
+                }
+            });
+        }).start();
+    }
+
+    /** Saves a GIF to Pictures/Platen or a video to Movies/Platen. */
+    private void saveMedia(File f, boolean video) {
+        if (Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Saving needs Android 10 or newer; use Share instead", Toast.LENGTH_LONG).show();
+            return;
+        }
+        ContentResolver cr = getContentResolver();
+        Uri item = null;
+        try {
+            String name = "Platen letter " + new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(new Date())
+                    + (video ? ".mp4" : ".gif");
+            ContentValues v = new ContentValues();
+            Uri coll;
+            if (video) {
+                v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+                v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Platen");
+                v.put(MediaStore.Video.Media.IS_PENDING, 1);
+                coll = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            } else {
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                v.put(MediaStore.Images.Media.MIME_TYPE, "image/gif");
+                v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Platen");
+                v.put(MediaStore.Images.Media.IS_PENDING, 1);
+                coll = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            }
+            item = cr.insert(coll, v);
+            if (item == null) throw new IllegalStateException();
+            try (OutputStream os = cr.openOutputStream(item);
+                 java.io.InputStream in = new java.io.FileInputStream(f)) {
+                if (os == null) throw new IllegalStateException();
+                copy(in, os);
+            }
+            v.clear();
+            v.put(video ? MediaStore.Video.Media.IS_PENDING : MediaStore.Images.Media.IS_PENDING, 0);
+            cr.update(item, v, null, null);
+            Toast.makeText(this, video ? "Saved to gallery · Movies/Platen" : "Saved to gallery · Pictures/Platen",
+                    Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            if (item != null) {
+                try {
+                    cr.delete(item, null, null);
+                } catch (Exception ignored) {
+                }
+            }
+            Toast.makeText(this, "Couldn't save it", Toast.LENGTH_SHORT).show();
+        }
     }
 
     // ---------------------------------------------------------------- image sizes

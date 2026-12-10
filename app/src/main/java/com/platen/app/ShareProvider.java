@@ -53,6 +53,9 @@ public class ShareProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String n = uri.getLastPathSegment();
+        if (n != null && n.endsWith(".gif")) return "image/gif";
+        if (n != null && n.endsWith(".mp4")) return "video/mp4";
         return "image/png";
     }
 

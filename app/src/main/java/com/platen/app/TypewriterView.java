@@ -235,6 +235,14 @@ public class TypewriterView extends View {
         invalidate();
     }
 
+    int paperColor() {
+        return TONES[tone];
+    }
+
+    boolean isLamp() {
+        return lamp;
+    }
+
     String getText() {
         return text.toString();
     }
