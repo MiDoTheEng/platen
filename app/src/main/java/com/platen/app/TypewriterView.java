@@ -260,6 +260,11 @@ public class TypewriterView extends View {
 
     /** The page as a picture, for sharing. */
     Bitmap renderPage(int outW) {
+        return renderPage(outW, true);
+    }
+
+    /** withLamp false gives the plain typed page (no lamp light, bar or carriage), e.g. for the envelope letter. */
+    Bitmap renderPage(int outW, boolean withLamp) {
         float top = 44 * dp, bottom = 52 * dp;
         float contentH = top + Math.max(1, cursorLine + 1) * lineH + bottom;
         float scale = outW / paperW;
@@ -272,7 +277,7 @@ public class TypewriterView extends View {
         c.drawRect(0, 0, paperW, contentH, grainPaint);
         float base0 = top + fontPx * 0.8f;
         drawLetters(c, marginX, base0, -1e9f, 1e9f, 0, false);
-        if (lamp) drawLampOnImage(c, base0, contentH);
+        if (lamp && withLamp) drawLampOnImage(c, base0, contentH);
         return b;
     }
 

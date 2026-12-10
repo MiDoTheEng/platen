@@ -70,7 +70,7 @@ final class EnvelopeAnim {
         envDim = lamp ? new LightingColorFilter(0x8C8085, 0) : null;
 
         Bitmap grain = makeGrain();
-        int paper = page.getPixel(2, page.getHeight() - 3); // the empty paper below the writing (dim in lamp mode)
+        int paper = page.getPixel(2, page.getHeight() - 3); // the empty paper below the writing
         bg = makeBackground();
         sheet = makeSheet(page, paper, grain);
         sheetBack = makeSheetBack(paper, grain);
@@ -408,8 +408,8 @@ final class EnvelopeAnim {
         Canvas c = new Canvas(b);
         c.drawColor(paper);
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        java.util.List<Rect> lines = lamp ? null : inkLines(page, paper);
-        if (lines == null || lines.isEmpty()) { // lamp mode keeps the page as it was lit
+        java.util.List<Rect> lines = inkLines(page, paper);
+        if (lines == null || lines.isEmpty()) { // nothing typed: the page as it is
             float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
             float dw = page.getWidth() * s, dh = page.getHeight() * s;
             c.drawBitmap(page, null, new RectF((w - dw) / 2f, 0, (w + dw) / 2f, dh), p);
@@ -424,6 +424,12 @@ final class EnvelopeAnim {
                 float y = my + (r.top - top) * s;
                 c.drawBitmap(page, r, new RectF(x, y, x + dw, y + dh), p);
             }
+        }
+        if (lamp) { // lamp mode: warm light falling on the sheet, dimmer toward the edges
+            Paint lp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            lp.setShader(new RadialGradient(w * 0.5f, h * 0.28f, h * 0.8f,
+                    new int[]{0x10FFB060, 0x30201018, 0x8A140C12}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, lp);
         }
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;

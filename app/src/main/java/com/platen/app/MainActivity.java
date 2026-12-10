@@ -351,7 +351,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
-        final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
+        final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f), false); // just the writing
         final boolean lamp = editor.isLamp();
         final AlertDialog wait = new AlertDialog.Builder(this)
                 .setMessage(video ? "Sealing your letter… (about 20 seconds)" : "Sealing your letter…")
