@@ -305,25 +305,50 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .show();
     }
 
-    /** How each line of writing sits on the A4 page: right, centre or left (remembered). */
+    /**
+     * How each line of writing sits on the A4 page (right, centre or left), and whether to skip
+     * the opening (start with the envelope already turned over and closed). Both remembered.
+     */
     private void pickAlign(boolean video, boolean save) {
-        final int[] choice = {prefs.getInt("envSide", 1)};
-        // listed right to left, as the lines would line up
-        final int[] map = {2, 1, 0};
-        int checked = choice[0] == 2 ? 0 : choice[0] == 1 ? 1 : 2;
+        float dp = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (22 * dp);
+        box.setPadding(pad, (int) (6 * dp), pad, 0);
+        android.widget.RadioGroup g = new android.widget.RadioGroup(this);
+        String[] names = {"Right", "Centre", "Left"};
+        int[] map = {2, 1, 0};
+        int saved = prefs.getInt("envSide", 1);
+        for (int i = 0; i < names.length; i++) {
+            android.widget.RadioButton r = new android.widget.RadioButton(this);
+            r.setText(names[i]);
+            r.setId(android.view.View.generateViewId());
+            r.setTag(map[i]);
+            g.addView(r);
+            if (map[i] == saved) r.setChecked(true);
+        }
+        box.addView(g);
+        android.widget.CheckBox skip = new android.widget.CheckBox(this);
+        skip.setText("Start with the envelope already closed (skip the intro)");
+        skip.setChecked(prefs.getBoolean("envShort", false));
+        skip.setPadding(0, (int) (10 * dp), 0, 0);
+        box.addView(skip);
         new AlertDialog.Builder(this)
                 .setTitle("Line up the writing")
-                .setSingleChoiceItems(new String[]{"Right", "Centre", "Left"}, checked, (d, w) -> choice[0] = map[w])
+                .setView(box)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Seal it", (d, w) -> {
-                    prefs.edit().putInt("envSide", choice[0]).apply();
-                    makeEnvelope(video, save, choice[0]);
+                    android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
+                    int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
+                    boolean shortIntro = skip.isChecked();
+                    prefs.edit().putInt("envSide", side).putBoolean("envShort", shortIntro).apply();
+                    makeEnvelope(video, save, side, shortIntro);
                 })
                 .show();
     }
 
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save, int side) {
+    private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
@@ -340,7 +365,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, side);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, side, shortIntro);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;

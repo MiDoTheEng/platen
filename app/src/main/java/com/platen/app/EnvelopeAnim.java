@@ -36,7 +36,8 @@ final class EnvelopeAnim {
     private static final float T_LAND = 0.85f, T_FLIP0 = 1.7f, T_FLIP1 = 2.5f, T_FLAP0 = 2.7f,
             T_FLAP1 = 3.4f, T_RISE1 = 4.6f, T_AWAY1 = 5.6f, T_SIDE1 = 6.45f, T_MID0 = 6.6f, T_MID1 = 7.6f;
     private static final float T_HOLD = 2.4f;
-    final float duration = T_MID1 + T_HOLD;
+    final float duration;
+    private final float t0; // where the shared clip starts (later when the intro is skipped)
 
     // sizes
     private final float sw, sh; // the A4 sheet
@@ -57,9 +58,11 @@ final class EnvelopeAnim {
     private final LightingColorFilter envDim;
 
     /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
-    EnvelopeAnim(Bitmap page, boolean lamp, int side) {
+    EnvelopeAnim(Bitmap page, boolean lamp, int side, boolean shortIntro) {
         this.lamp = lamp;
         this.side = side;
+        t0 = shortIntro ? T_FLIP1 - 0.5f : 0;
+        duration = T_MID1 + T_HOLD - t0;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
         qw = sw / 2f;
@@ -82,12 +85,14 @@ final class EnvelopeAnim {
     }
 
     float holdStart() {
-        return T_MID1 + 0.1f;
+        return T_MID1 + 0.1f - t0;
     }
 
     // ================================================================= frame
 
     void draw(Canvas c, float t) {
+        // the short version holds the closed envelope for half a second, then carries on
+        t = t0 > 0 ? Math.max(T_FLIP1, t + t0) : t;
         fp.setColorFilter(null);
         rf.set(0, 0, W, H);
         c.drawBitmap(bg, null, rf, fp);
@@ -508,11 +513,15 @@ final class EnvelopeAnim {
 
     /** Red-white-blue diagonal airmail stripes, painted into the given region. */
     private static void stripes(Canvas c, Path region, float w, float h) {
+        stripes(c, region, w, h, -45);
+    }
+
+    private static void stripes(Canvas c, Path region, float w, float h, float deg) {
         c.save();
         c.clipPath(region);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         float band = 30, period = band * 4;
-        c.rotate(-45, w / 2f, h / 2f);
+        c.rotate(deg, w / 2f, h / 2f);
         float span = (w + h) * 1.5f;
         for (float x = -span; x < span; x += period) {
             p.setColor(0xFFD7322E);
@@ -685,8 +694,8 @@ final class EnvelopeAnim {
         Path v = pocketOpening(w, h);
         Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
         cut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+        edge(c, w, h);       // outline first, so the cut also removes it across the opening
         c.drawPath(v, cut);
-        edge(c, w, h);
         return b;
     }
 
@@ -724,13 +733,29 @@ final class EnvelopeAnim {
         c.drawPath(f, p);
         p.clearShadowLayer();
         if (!inside) { // stripes along the flap's slanted edges
-            Matrix mm = new Matrix();
-            mm.setScale((w - 80f) / w, (h - 50f) / h, w / 2f, 0);
-            Path innerF = new Path(f);
-            innerF.transform(mm);
-            Path band = new Path(f);
-            band.op(innerF, Path.Op.DIFFERENCE);
-            stripes(c, band, w, h);
+            float tipX = w / 2f - 60, tipY = h - 24;
+            float len = (float) Math.hypot(tipX, tipY), bw = 30;
+            float nx = tipY / len * bw, ny = -tipX / len * bw; // inward normal of the left edge
+            Path lb = new Path();
+            lb.moveTo(0, 0);
+            lb.lineTo(tipX + 40, tipY + 40 * tipY / tipX);
+            lb.lineTo(tipX + 40 + nx, tipY + 40 * tipY / tipX + ny);
+            lb.lineTo(nx, ny);
+            lb.close();
+            Path half = new Path();
+            half.addRect(0, 0, w / 2f, h + 10, Path.Direction.CW);
+            lb.op(half, Path.Op.INTERSECT);
+            lb.op(f, Path.Op.INTERSECT);
+            float angle = (float) Math.toDegrees(Math.atan2(tipY, tipX));
+            stripes(c, lb, w, h, angle + 45 - 90);
+            Path rb = new Path(lb); // the right edge is its mirror image
+            Matrix mirror = new Matrix();
+            mirror.setScale(-1, 1, w / 2f, 0);
+            rb.transform(mirror);
+            c.save();
+            c.scale(-1, 1, w / 2f, 0);
+            stripes(c, lb, w, h, angle + 45 - 90);
+            c.restore();
         } else { // a hint of glue along the edge
             Paint g = new Paint(Paint.ANTI_ALIAS_FLAG);
             g.setStyle(Paint.Style.STROKE);
