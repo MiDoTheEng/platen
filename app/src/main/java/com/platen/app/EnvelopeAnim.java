@@ -659,21 +659,8 @@ final class EnvelopeAnim {
         Path border = borderRegion(w, h, 30);
         border.op(flapShape(w, flapH + 8), Path.Op.DIFFERENCE);
         stripes(c, border, w, h);
-        Path ls = new Path(); // side flaps, slightly shaded
-        ls.moveTo(0, 0);
-        ls.lineTo(w * 0.46f, h * 0.55f);
-        ls.lineTo(0, h);
-        ls.close();
-        p.setShader(new LinearGradient(0, 0, w * 0.46f, 0, 0x00000000, 0x12000000, Shader.TileMode.CLAMP));
-        c.drawPath(ls, p);
-        Path rs = new Path();
-        rs.moveTo(w, 0);
-        rs.lineTo(w * 0.54f, h * 0.55f);
-        rs.lineTo(w, h);
-        rs.close();
-        p.setShader(new LinearGradient(w, 0, w * 0.54f, 0, 0x00000000, 0x12000000, Shader.TileMode.CLAMP));
-        c.drawPath(rs, p);
-        p.setShader(null);
+        Paint p2 = p; // side flaps are left plain so nothing outlines the opening
+        p2.setShader(null);
         Path bot = new Path(); // the bottom flap over them
         bot.moveTo(0, h);
         bot.lineTo(w / 2f - 50, h * 0.5f);
@@ -699,11 +686,6 @@ final class EnvelopeAnim {
         Paint cut = new Paint(Paint.ANTI_ALIAS_FLAG);
         cut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
         c.drawPath(v, cut);
-        s.setStrokeWidth(2.5f); // the paper edge along the opening
-        s.setColor(0x40000000);
-        s.setShadowLayer(4, 0, 2, 0x30000000);
-        c.drawPath(v, s);
-        s.clearShadowLayer();
         edge(c, w, h);
         return b;
     }
@@ -726,18 +708,7 @@ final class EnvelopeAnim {
         int w = Math.round(ew), h = Math.round(eh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        c.drawColor(0xFFF2ECE2);
-        Path v = pocketOpening(w, h);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(10);
-        p.setColor(0x1C000000);
-        p.setMaskFilter(new android.graphics.BlurMaskFilter(12, android.graphics.BlurMaskFilter.Blur.NORMAL));
-        c.save();
-        c.clipPath(v);
-        c.translate(0, 6);
-        c.drawPath(v, p);
-        c.restore();
+        c.drawColor(0xFFF6F1E8); // same paper as the back, so the opening has no visible edge
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
     }
