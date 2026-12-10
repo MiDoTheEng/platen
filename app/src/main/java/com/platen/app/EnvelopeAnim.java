@@ -13,289 +13,264 @@ import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Random;
 
 /**
- * "Letter in an envelope" animation for GIF and video sharing, drawn in a 1080x1920 space.
- * A sealed envelope settles on a desk, the flap swings open in perspective (taking the wax
- * seal with it), the folded letter slides out, the envelope slides away, then the letter turns
- * over and unfolds panel by panel at its full width. Long pages are panned, never shrunk.
- * Every surface is drawn once into a bitmap; each frame only places them.
+ * "Letter in an airmail envelope" animation for GIF and video sharing (1080x1920 space).
+ * The envelope lands face up (stripes, stamp, postmark), flips over, the flap opens and an
+ * A4 letter folded twice slides out; the envelope slides away, the letter turns upright and
+ * unfolds: first the side fold, then the middle fold, ending as a full A4 sheet.
  */
 final class EnvelopeAnim {
 
     static final int W = 1080, H = 1920;
-    private static final float CAM = 3400f; // perspective distance
+    private static final float CAM = 3600f;
     private static final float PI = (float) Math.PI;
 
-    private static final float T_IN = 0.9f, T_FLAP0 = 1.25f, T_FLAP1 = 2.15f, T_RISE1 = 3.45f,
-            T_OUT1 = 4.45f, T_TURN1 = 5.2f, T_PANEL = 0.65f;
+    // timeline (seconds)
+    private static final float T_LAND = 0.85f, T_FLIP0 = 1.7f, T_FLIP1 = 2.5f, T_FLAP0 = 2.7f,
+            T_FLAP1 = 3.4f, T_RISE1 = 4.6f, T_AWAY1 = 5.6f, T_SIDE1 = 6.45f, T_MID0 = 6.6f, T_MID1 = 7.6f;
+    private static final float T_HOLD = 2.4f;
+    final float duration = T_MID1 + T_HOLD;
 
-    final float duration;
-    private final float tUnfolded, tPan;
+    // sizes
+    private final float sw, sh; // the A4 sheet
+    private final float qw, qh; // folded twice: a quarter
+    private final float ew = 820, eh = 580, flapH = 300;
+    private final float ecx = W / 2f, ecy = H * 0.52f;
+    private final boolean lamp;
 
-    private final Bitmap page, bg, envBack, envFront, flapOut, flapIn, seal, foldBack;
-    private final int n;
-    private final float lw, lh, ph, ew, eh, flapH, ecx, ecy;
-    private final boolean longPage, lamp;
-    private final int envMul; // lamp dims the envelope
+    private final Bitmap bg, sheet, sheetBack, envFront, envBack, flapOut, flapIn, packet;
 
     private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ln = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix m = new Matrix();
     private final float[] src = new float[8], dst = new float[8];
     private final Rect sr = new Rect();
     private final RectF rf = new RectF();
+    private final LightingColorFilter envDim;
 
     EnvelopeAnim(Bitmap page, boolean lamp) {
-        this.page = page;
         this.lamp = lamp;
-        lw = page.getWidth();
-        lh = page.getHeight();
-        n = Math.max(2, (int) Math.ceil(lh / (W * 0.6f)));
-        ph = lh / n;
-        ew = Math.min(W - 36, lw + 72);
-        eh = Math.max(ph + 90, ew / 2.05f);
-        flapH = eh * 0.6f;
-        ecx = W / 2f;
-        ecy = H * 0.55f;
-        envMul = lamp ? 0x8E8286 : 0xFFFFFF;
+        sw = W * 0.9f;
+        sh = sw * 1.4142f;
+        qw = sw / 2f;
+        qh = sh / 2f;
+        envDim = lamp ? new LightingColorFilter(0x8C8085, 0) : null;
 
-        tUnfolded = T_TURN1 + (n - 1) * T_PANEL;
-        longPage = lh > H * 0.9f;
-        tPan = longPage ? Math.max(1.6f, Math.min(5f, (lh - H * 0.9f) / 520f)) : 0;
-        duration = longPage ? tUnfolded + 0.7f + tPan + 1.4f : tUnfolded + 2.6f;
-
-        int paper = page.getPixel(2, 2);
         Bitmap grain = makeGrain();
+        int paper = page.getPixel(2, page.getHeight() - 3); // the empty paper below the writing (dim in lamp mode)
         bg = makeBackground();
-        envBack = makeEnvBack();
+        sheet = makeSheet(page, paper, grain);
+        sheetBack = makeSheetBack(paper, grain);
         envFront = makeEnvFront(grain);
+        envBack = makeEnvBack(grain);
         flapOut = makeFlap(grain, false);
         flapIn = makeFlap(grain, true);
-        seal = makeSeal();
-        foldBack = makeFoldBack(grain, paper);
+        // the face of the folded letter is the same quarter that shows when the side fold opens
+        packet = Bitmap.createBitmap(sheetBack, 0, Math.round(qh), Math.round(qw), Math.round(qh));
         grain.recycle();
-
-        ln.setStyle(Paint.Style.STROKE);
     }
 
     float holdStart() {
-        return longPage ? duration - 1.4f : tUnfolded + 0.1f;
+        return T_MID1 + 0.1f;
     }
 
     // ================================================================= frame
 
     void draw(Canvas c, float t) {
         fp.setColorFilter(null);
-        fp.setAlpha(255);
         rf.set(0, 0, W, H);
         c.drawBitmap(bg, null, rf, fp);
 
-        if (t < T_OUT1) {
+        if (t < T_FLIP1) { // land face up, then flip over around the vertical axis
             float dy = 0, rot = 0;
-            if (t < T_IN) {
-                float k = t / T_IN;
-                dy = -(1 - easeOutBack(k)) * H * 0.75f;
-                rot = -9 * (1 - easeOut(k));
+            if (t < T_LAND) {
+                float k = t / T_LAND;
+                dy = -(1 - easeOutBack(k)) * H * 0.8f;
+                rot = 10 * (1 - easeOut(k));
             }
-            float lift = 0; // the letter clearing the pocket before the envelope leaves
-            if (t >= T_RISE1) {
-                float k = clamp((t - T_RISE1) / (T_OUT1 - T_RISE1));
-                float k2 = clamp((k - 0.18f) / 0.82f);
-                dy = easeIn(k2) * H * 0.85f;
-                rot = 6 * easeIn(k2);
-                lift = k;
-            }
-            float theta = flapAngle(t);
-            float top = ecy - eh / 2f;
-            float left = ecx - ew / 2f;
-
+            float a = t < T_FLIP0 ? 0 : PI * easeInOut((t - T_FLIP0) / (T_FLIP1 - T_FLIP0));
+            float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
             c.save();
             c.translate(0, dy);
             c.rotate(rot, ecx, ecy);
-            envShadow(c, left, top);
-            envBitmap(c, envBack, left, top);
-            if (theta > PI / 2) drawFlap(c, left, top, theta);
-            float restTop = top + eh * 0.40f + 26 - ph;
-            if (t > T_FLAP1 - 0.1f && t < T_RISE1) {
+            float hw = ew / 2f, top = ecy - eh / 2f, bot = ecy + eh / 2f;
+            shadow(c, ecx - hw * Math.abs(cos), top, ew * Math.abs(cos), eh, 1f);
+            if (Math.abs(cos) > 0.02f) {
+                if (cos > 0) {
+                    proj(ecx - hw * cos, top, -hw * sin, 0);
+                    proj(ecx + hw * cos, top, hw * sin, 2);
+                    proj(ecx + hw * cos, bot, hw * sin, 4);
+                    proj(ecx - hw * cos, bot, -hw * sin, 6);
+                    quad(c, envFront, null, 0.7f + 0.3f * cos, true);
+                } else { // the back, whose left edge is the one that started on the right
+                    proj(ecx + hw * cos, top, hw * sin, 0);
+                    proj(ecx - hw * cos, top, -hw * sin, 2);
+                    proj(ecx - hw * cos, bot, -hw * sin, 4);
+                    proj(ecx + hw * cos, bot, hw * sin, 6);
+                    quad(c, envBack, null, 0.7f - 0.3f * cos, true);
+                    float fh = flapOut.getHeight();
+                    proj(ecx + hw * cos, top, hw * sin, 0);
+                    proj(ecx - hw * cos, top, -hw * sin, 2);
+                    proj(ecx - hw * cos, top + fh, -hw * sin, 4);
+                    proj(ecx + hw * cos, top + fh, hw * sin, 6);
+                    quad(c, flapOut, null, 0.7f - 0.3f * cos, true);
+                }
+            }
+            c.restore();
+            return;
+        }
+
+        float left = ecx - ew / 2f, top = ecy - eh / 2f;
+        if (t < T_AWAY1) {
+            float edy = 0, erot = 0;
+            if (t > T_RISE1) {
+                float k = easeIn(clamp((t - T_RISE1) / (T_AWAY1 - T_RISE1)));
+                edy = k * H * 0.75f;
+                erot = -5 * k;
+            }
+            float theta = t < T_FLAP0 ? 0 : PI * 0.94f * easeInOut(clamp((t - T_FLAP0) / (T_FLAP1 - T_FLAP0)));
+            c.save();
+            c.translate(0, edy);
+            c.rotate(erot, ecx, ecy);
+            shadow(c, left, top, ew, eh, 1f);
+            if (theta > PI / 2) flap(c, left, top, theta);
+            // the letter rising out of the opening, lying sideways
+            float lift = clamp((t - T_RISE1) / (T_AWAY1 - T_RISE1));
+            if (t > T_FLAP1 - 0.1f && (t < T_RISE1 || lift < 0.2f)) {
                 float k = easeInOut(clamp((t - (T_FLAP1 - 0.1f)) / (T_RISE1 - T_FLAP1 + 0.1f)));
-                packet(c, ecx - lw / 2f, lerp(top + eh * 0.10f, restTop, k), false);
-            } else if (t >= T_RISE1 && lift < 0.18f) { // last bit out of the pocket
-                packet(c, ecx - lw / 2f, restTop - 60 * easeOut(lift / 0.18f), false);
+                float pTop = lerp(top + 40, top - qw + 70, k) - 90 * easeOut(clamp(lift / 0.2f));
+                c.save();
+                c.clipRect(0, -H, W, top + 2); // only what has left the envelope shows
+                packetSideways(c, ecx, pTop + qw / 2f, 0, 1f);
+                c.restore();
             }
-            envBitmap(c, envFront, left, top);
-            if (theta > 0.25f) { // a trace of wax left on the pocket
-                float sx = ecx, sy = top + flapH - 46;
-                rf.set(sx - 34, sy - 14, sx + 34, sy + 14);
-                sh.setColor(lamp ? 0xFF4A1414 : 0xFF7A1C20);
-                sh.setAlpha((int) (60 * clamp((theta - 0.25f) * 2)));
-                c.drawOval(rf, sh);
-                sh.setAlpha(255);
-            }
-            if (theta <= PI / 2) drawFlap(c, left, top, theta);
+            fp.setColorFilter(envDim);
+            c.drawBitmap(envBack, left, top, fp);
+            fp.setColorFilter(null);
+            if (theta <= PI / 2) flap(c, left, top, theta);
             c.restore();
 
-            if (t >= T_RISE1 && lift >= 0.18f) { // out of the envelope, moving to the middle
-                float outTop = ecy - eh / 2f + eh * 0.40f + 26 - ph - 60;
-                float k = easeInOut((lift - 0.18f) / 0.82f);
-                packet(c, ecx - lw / 2f, lerp(outTop, H / 2f - ph / 2f, k), true);
+            if (lift >= 0.2f) { // clear of the envelope, turning upright on its way to the middle
+                float k = easeInOut((lift - 0.2f) / 0.8f);
+                float startCy = top - qw + 70 - 90 + qw / 2f;
+                packetSideways(c, ecx, lerp(startCy, H / 2f, k), 90 * k, 1f);
             }
             return;
         }
 
-        float x0 = W / 2f - lw / 2f;
-        if (t < T_TURN1) { // turn the folded letter over, top edge toward us
-            float th = PI * easeInOut(clamp((t - T_OUT1) / (T_TURN1 - T_OUT1)));
-            float cy = H / 2f, cos = (float) Math.cos(th), sin = (float) Math.sin(th);
-            float hh = ph / 2f;
-            shadowRect(c, x0, cy - hh * Math.abs(cos), lw, ph * Math.abs(cos), 0.7f);
-            float mul = 0.62f + 0.38f * Math.abs(cos);
-            if (Math.abs(cos) < 0.02f) return; // edge-on
-            if (cos > 0) {
-                proj(x0, cy - hh * cos, hh * sin, 0);          // top edge
-                proj(x0 + lw, cy - hh * cos, hh * sin, 2);
-                proj(x0 + lw, cy + hh * cos, -hh * sin, 4);    // bottom edge
-                proj(x0, cy + hh * cos, -hh * sin, 6);
-                quad(c, foldBack, null, mul);
-            } else {
-                // the face side: its top is the edge that started at the bottom
-                proj(x0, cy + hh * cos, -hh * sin, 0);
-                proj(x0 + lw, cy + hh * cos, -hh * sin, 2);
-                proj(x0 + lw, cy - hh * cos, hh * sin, 4);
-                proj(x0, cy - hh * cos, hh * sin, 6);
-                panelSrc(0);
-                quad(c, page, sr, mul);
-            }
-            return;
-        }
-
-        // unfold the rest, one panel at a time, swinging down toward the viewer
-        float el = t - T_TURN1;
-        int cur = Math.min(n - 1, 1 + (int) (el / T_PANEL));
-        float phi = (PI / 2) * (1 - easeOut(clamp((el - (cur - 1) * T_PANEL) / T_PANEL)));
-        if (el >= (n - 1) * T_PANEL) phi = 0;
-        float visible = cur * ph + ph * (float) Math.cos(phi);
-        float y0;
-        if (!longPage) {
-            y0 = H / 2f - visible / 2f;
-        } else {
-            y0 = Math.max(H * 0.05f, H / 2f - visible / 2f);
-            float tp = t - (tUnfolded + 0.7f);
-            if (tp > 0) y0 = lerp(H * 0.05f, H * 0.95f - lh, easeInOut(clamp(tp / tPan)));
-        }
-        shadowRect(c, x0, y0, lw, visible, 1f);
-        for (int k = 0; k < cur; k++) {
-            panelSrc(k);
-            rf.set(x0, y0 + k * ph, x0 + lw, y0 + (k + 1) * ph);
-            fp.setColorFilter(k % 2 == 1 ? mulFilter(0.965f) : null);
-            c.drawBitmap(page, sr, rf, fp);
+        float cx = W / 2f, cy = H / 2f;
+        if (t < T_MID0) { // unfold the side fold: the right quarter swings open
+            float psi = PI * (1 - easeInOut(clamp((t - T_AWAY1) / (T_SIDE1 - T_AWAY1))));
+            float cos = (float) Math.cos(psi), sin = (float) Math.sin(psi);
+            float visW = qw + qw * Math.max(0, cos);
+            float x0 = cx - visW / 2f, top0 = cy - qh / 2f;
+            shadow(c, x0, top0, visW, qh, 0.9f);
+            // the fixed left quarter (blank side of the folded sheet)
+            sr.set(0, Math.round(qh), Math.round(qw), Math.round(sh));
+            rf.set(x0, top0, x0 + qw, top0 + qh);
             fp.setColorFilter(null);
-            if (k > 0) crease(c, x0, y0 + k * ph);
+            c.drawBitmap(sheetBack, sr, rf, fp);
+            if (Math.abs(cos) > 0.02f) {
+                float hinge = x0 + qw;
+                proj(hinge, top0, 0, 0);
+                proj(hinge + qw * cos, top0, qw * sin, 2);
+                proj(hinge + qw * cos, top0 + qh, qw * sin, 4);
+                proj(hinge, top0 + qh, 0, 6);
+                sr.set(Math.round(qw), Math.round(qh), Math.round(sw), Math.round(sh));
+                quad(c, sheetBack, sr, 1 - 0.4f * sin, false);
+            }
+            crease(c, x0 + qw, top0, x0 + qw, top0 + qh, true);
+            return;
         }
-        if (phi < PI / 2 - 0.01f) {
-            float hinge = y0 + cur * ph;
-            float cos = (float) Math.cos(phi), sin = (float) Math.sin(phi);
+
+        // unfold the middle fold: the bottom half swings down, revealing the letter
+        float psi = PI * (1 - easeInOut(clamp((t - T_MID0) / (T_MID1 - T_MID0))));
+        float cos = (float) Math.cos(psi), sin = (float) Math.sin(psi);
+        float visH = qh + qh * Math.max(0, cos);
+        float x0 = cx - sw / 2f, top0 = cy - visH / 2f, hinge = top0 + qh;
+        shadow(c, x0, top0, sw, visH, 1f);
+        sr.set(0, 0, Math.round(sw), Math.round(qh));
+        rf.set(x0, top0, x0 + sw, hinge);
+        c.drawBitmap(sheet, sr, rf, fp);
+        if (Math.abs(cos) > 0.02f) {
             proj(x0, hinge, 0, 0);
-            proj(x0 + lw, hinge, 0, 2);
-            proj(x0 + lw, hinge + ph * cos, ph * sin, 4);
-            proj(x0, hinge + ph * cos, ph * sin, 6);
-            panelSrc(cur);
-            quad(c, page, sr, (cur % 2 == 1 ? 0.965f : 1f) * (1 - 0.45f * sin));
-            crease(c, x0, hinge);
+            proj(x0 + sw, hinge, 0, 2);
+            proj(x0 + sw, hinge + qh * cos, qh * sin, 4);
+            proj(x0, hinge + qh * cos, qh * sin, 6);
+            sr.set(0, Math.round(qh), Math.round(sw), Math.round(sh));
+            // still folded up over the letter its blank back faces us; laid down, its writing
+            quad(c, cos < 0 ? sheetBack : sheet, sr, 1 - 0.35f * sin, false);
         }
+        crease(c, x0, hinge, x0 + sw, hinge, false);
+        crease(c, cx, top0, cx, top0 + visH, true);
     }
 
     // ================================================================= pieces
 
-    private float flapAngle(float t) {
-        if (t < T_FLAP0) return 0;
-        float open = PI * 0.93f;
-        if (t > T_FLAP1) return open;
-        return open * easeInOut((t - T_FLAP0) / (T_FLAP1 - T_FLAP0));
-    }
-
-    private void drawFlap(Canvas c, float left, float top, float theta) {
+    private void flap(Canvas c, float left, float top, float theta) {
         float cos = (float) Math.cos(theta), sin = (float) Math.sin(theta);
-        if (Math.abs(cos) < 0.02f) return; // edge-on: nothing to see
+        if (Math.abs(cos) < 0.02f) return;
         boolean outside = theta <= PI / 2;
-        float fh = (outside ? flapOut : flapIn).getHeight();
+        Bitmap b = outside ? flapOut : flapIn;
+        float fh = b.getHeight();
         proj(left, top, 0, 0);
         proj(left + ew, top, 0, 2);
         proj(left + ew, top + fh * cos, fh * sin, 4);
         proj(left, top + fh * cos, fh * sin, 6);
-        float mul = outside ? 1 - 0.32f * (theta / (PI / 2)) : 0.5f + 0.45f * ((theta - PI / 2) / (PI / 2));
-        Bitmap b = outside ? flapOut : flapIn;
-        setQuad(b, null);
-        c.save();
-        c.concat(m);
-        if (outside) { // the flap's soft shadow on the pocket
-            fp.setShadowLayer(16, 0, 10 * cos, Color.argb((int) (90 * cos), 0, 0, 0));
-        }
-        fp.setColorFilter(envFilter(mul));
-        c.drawBitmap(b, 0, 0, fp);
+        float mul = outside ? 1 - 0.3f * (theta / (PI / 2)) : 0.55f + 0.42f * ((theta - PI / 2) / (PI / 2));
+        if (outside) fp.setShadowLayer(14, 0, 8 * cos, Color.argb((int) (80 * cos), 0, 0, 0));
+        quad(c, b, null, mul, true);
         fp.clearShadowLayer();
-        if (outside) {
-            fp.setColorFilter(mulFilter(mul * (lamp ? 0.7f : 1f)));
-            float sx = ew / 2f, sy = flapH - 46, r = seal.getWidth() / 2f;
-            rf.set(sx - r, sy - r, sx + r, sy + r);
-            c.drawBitmap(seal, null, rf, fp);
-        }
-        fp.setColorFilter(null);
+    }
+
+    /** The folded letter (a quarter of the sheet), rotated by deg from lying sideways (0) to upright (90). */
+    private void packetSideways(Canvas c, float cx, float cy, float deg, float scale) {
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(-90 + deg);
+        c.scale(scale, scale);
+        shp.setColor(0xFF1A1513);
+        shp.setShadowLayer(26, 0, 14, 0x88000000);
+        c.drawRect(-qw / 2f + 6, -qh / 2f + 6, qw / 2f - 6, qh / 2f, shp);
+        shp.clearShadowLayer();
+        rf.set(-qw / 2f, -qh / 2f, qw / 2f, qh / 2f);
+        c.drawBitmap(packet, null, rf, fp);
         c.restore();
     }
 
-    private void packet(Canvas c, float x, float y, boolean shadow) {
-        if (shadow) shadowRect(c, x, y, lw, ph, 0.8f);
-        fp.setColorFilter(null);
-        c.drawBitmap(foldBack, x, y, fp);
+    private void shadow(Canvas c, float x, float y, float w, float h, float k) {
+        if (w < 2 || h < 2) return;
+        shp.setColor(0xFF1A1513);
+        shp.setShadowLayer(36, 0, 22, Color.argb((int) (150 * k), 0, 0, 0));
+        c.drawRect(x + 8, y + 8, x + w - 8, y + h, shp);
+        shp.clearShadowLayer();
     }
 
-    private void envShadow(Canvas c, float left, float top) {
-        sh.setColor(0xFF201A18);
-        sh.setShadowLayer(40, 0, 26, 0x99000000);
-        rf.set(left + 10, top + 14, left + ew - 10, top + eh);
-        c.drawRoundRect(rf, 16, 16, sh);
-        sh.clearShadowLayer();
+    private void crease(Canvas c, float x1, float y1, float x2, float y2, boolean vertical) {
+        int[] cols = {0x00000000, 0x1E000000, 0x26FFFFFF, 0x00FFFFFF};
+        float[] pos = {0f, 0.45f, 0.55f, 1f};
+        shp.setShader(vertical
+                ? new LinearGradient(x1 - 8, 0, x1 + 8, 0, cols, pos, Shader.TileMode.CLAMP)
+                : new LinearGradient(0, y1 - 8, 0, y1 + 8, cols, pos, Shader.TileMode.CLAMP));
+        if (vertical) c.drawRect(x1 - 8, y1, x1 + 8, y2, shp);
+        else c.drawRect(x1, y1 - 8, x2, y1 + 8, shp);
+        shp.setShader(null);
     }
 
-    private void envBitmap(Canvas c, Bitmap b, float left, float top) {
-        fp.setColorFilter(envFilter(1f));
-        c.drawBitmap(b, left, top, fp);
-        fp.setColorFilter(null);
-    }
-
-    private void shadowRect(Canvas c, float x, float y, float w, float h, float strength) {
-        if (h < 1) return;
-        sh.setColor(0xFF1A1513);
-        sh.setShadowLayer(34, 0, 20, Color.argb((int) (140 * strength), 0, 0, 0));
-        c.drawRect(x + 6, y + 6, x + w - 6, y + h, sh);
-        sh.clearShadowLayer();
-    }
-
-    private void crease(Canvas c, float x, float y) {
-        sh.setShader(new LinearGradient(0, y - 7, 0, y + 7,
-                new int[]{0x00000000, 0x1C000000, 0x22FFFFFF, 0x00FFFFFF}, new float[]{0f, 0.45f, 0.55f, 1f},
-                Shader.TileMode.CLAMP));
-        c.drawRect(x, y - 7, x + lw, y + 7, sh);
-        sh.setShader(null);
-    }
-
-    private void panelSrc(int k) {
-        int bh = page.getHeight();
-        sr.set(0, Math.round(bh * (float) k / n), page.getWidth(), Math.round(bh * (float) (k + 1) / n));
-    }
-
-    /** Projects a 3D point (z toward the viewer) into dst[i], dst[i+1]. */
     private void proj(float x, float y, float z, int i) {
         float s = CAM / (CAM - z);
         dst[i] = W / 2f + (x - W / 2f) * s;
         dst[i + 1] = H / 2f + (y - H / 2f) * s;
     }
 
-    private void setQuad(Bitmap b, Rect part) {
+    private void quad(Canvas c, Bitmap b, Rect part, float mul, boolean env) {
         float l = part == null ? 0 : part.left, t = part == null ? 0 : part.top;
         float r = part == null ? b.getWidth() : part.right, bt = part == null ? b.getHeight() : part.bottom;
         src[0] = l;
@@ -306,14 +281,18 @@ final class EnvelopeAnim {
         src[5] = bt;
         src[6] = l;
         src[7] = bt;
-        m.setPolyToPoly(src, 0, dst, 0, 4);
-    }
-
-    private void quad(Canvas c, Bitmap b, Rect part, float mul) {
-        setQuad(b, part);
+        if (!m.setPolyToPoly(src, 0, dst, 0, 4)) return;
         c.save();
         c.concat(m);
-        fp.setColorFilter(mul < 0.999f ? mulFilter(mul) : null);
+        float k = Math.max(0f, Math.min(1f, mul));
+        int g = Math.round(255 * k);
+        int mr = g, mg = g, mb = g;
+        if (env && lamp) {
+            mr = mr * 0x8C / 255;
+            mg = mg * 0x80 / 255;
+            mb = mb * 0x85 / 255;
+        }
+        fp.setColorFilter(mr == 255 && mg == 255 && mb == 255 ? null : new LightingColorFilter(Color.rgb(mr, mg, mb), 0));
         if (part == null) c.drawBitmap(b, 0, 0, fp);
         else {
             rf.set(part);
@@ -323,35 +302,24 @@ final class EnvelopeAnim {
         c.restore();
     }
 
-    private LightingColorFilter mulFilter(float k) {
-        int g = Math.max(0, Math.min(255, Math.round(255 * k)));
-        return new LightingColorFilter(Color.rgb(g, g, g), 0);
-    }
-
-    private LightingColorFilter envFilter(float k) {
-        int r = Math.round(((envMul >> 16) & 255) * k), g = Math.round(((envMul >> 8) & 255) * k),
-                b = Math.round((envMul & 255) * k);
-        return new LightingColorFilter(Color.rgb(Math.min(255, r), Math.min(255, g), Math.min(255, b)), 0);
-    }
-
     // ================================================================= surfaces (drawn once)
 
-    private Bitmap makeGrain() {
+    private static Bitmap makeGrain() {
         int s = 256;
         Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         int[] px = new int[s * s];
         Random r = new Random(7);
         for (int i = 0; i < px.length; i++) {
             float v = r.nextFloat();
-            int a = v < 0.01f ? 30 + r.nextInt(35) : r.nextInt(14);
+            int a = v < 0.008f ? 25 + r.nextInt(30) : r.nextInt(12);
             px[i] = r.nextBoolean() ? Color.argb(a, 0, 0, 0) : Color.argb(a / 2, 255, 255, 255);
         }
         b.setPixels(px, 0, s, 0, 0, s, s);
         return b;
     }
 
-    private Paint grainPaint(Bitmap grain) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static Paint grainPaint(Bitmap grain) {
+        Paint p = new Paint();
         p.setShader(new BitmapShader(grain, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
         return p;
     }
@@ -361,162 +329,281 @@ final class EnvelopeAnim {
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int in = lamp ? 0xFF3B2A2C : 0xFF4E4239, out = lamp ? 0xFF0E0A0C : 0xFF17120F;
-        p.setShader(new RadialGradient(w * 0.5f, h * 0.36f, h * 0.72f, in, out, Shader.TileMode.CLAMP));
+        int in = lamp ? 0xFF3B2A2C : 0xFF5A4A3E, out = lamp ? 0xFF0E0A0C : 0xFF1A1410;
+        p.setShader(new RadialGradient(w * 0.5f, h * 0.4f, h * 0.75f, in, out, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
-        // faint wood-like streaks of a desk
-        Random r = new Random(3);
         p.setShader(null);
-        for (int i = 0; i < 70; i++) {
+        Random r = new Random(3);
+        for (int i = 0; i < 80; i++) { // wood grain of the desk
             float y = r.nextFloat() * h;
-            p.setColor(Color.argb(6 + r.nextInt(8), r.nextBoolean() ? 255 : 0, 220, 180));
+            p.setColor(Color.argb(5 + r.nextInt(9), r.nextBoolean() ? 255 : 0, 210, 170));
             p.setStrokeWidth(1 + r.nextFloat() * 3);
-            c.drawLine(0, y, w, y + (r.nextFloat() - 0.5f) * 30, p);
+            c.drawLine(0, y, w, y + (r.nextFloat() - 0.5f) * 26, p);
         }
-        int[] px = new int[w * h];
-        b.getPixels(px, 0, w, 0, 0, w, h);
-        for (int i = 0; i < px.length; i++) {
-            int d = r.nextInt(7) - 3;
-            int v = px[i];
-            px[i] = Color.rgb(cl(Color.red(v) + d), cl(Color.green(v) + d), cl(Color.blue(v) + d));
-        }
-        b.setPixels(px, 0, w, 0, 0, w, h);
         return b;
     }
 
-    private void liner(Canvas c, float w, float h) {
-        c.drawColor(0xFF4F1A26);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(0x40D9B66A);
-        float step = 26;
-        for (float y = 0; y < h + step; y += step) {
-            for (float x = ((int) (y / step) % 2) * step / 2; x < w + step; x += step) {
-                Path d = new Path();
-                d.moveTo(x, y - 5);
-                d.lineTo(x + 4, y);
-                d.lineTo(x, y + 5);
-                d.lineTo(x - 4, y);
-                d.close();
-                c.drawPath(d, p);
-            }
-        }
-    }
-
-    private Bitmap makeEnvBack() {
-        int w = Math.round(ew), h = Math.round(eh);
+    /** The A4 sheet with the typed page on it (shrunk only if it is longer than A4). */
+    private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain) {
+        int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Path clip = new Path();
-        clip.addRoundRect(new RectF(0, 0, w, h), 16, 16, Path.Direction.CW);
-        c.clipPath(clip);
-        liner(c, w, h);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setShader(new LinearGradient(0, 0, 0, h * 0.55f, 0x99000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h * 0.55f, p);
+        c.drawColor(paper);
+        float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
+        float dw = page.getWidth() * s, dh = page.getHeight() * s;
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        c.drawBitmap(page, null, new RectF((w - dw) / 2f, 0, (w + dw) / 2f, dh), p);
+        c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
+    }
+
+    /** The other side of the sheet: blank, with the writing faintly showing through. */
+    private Bitmap makeSheetBack(int paper, Bitmap grain) {
+        int w = Math.round(sw), h = Math.round(sh);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(shade(paper, 0.96f));
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        p.setAlpha(14);
+        c.save();
+        c.scale(-1, 1, w / 2f, 0);
+        c.drawBitmap(sheet, 0, 0, p);
+        c.restore();
+        c.drawRect(0, 0, w, h, grainPaint(grain));
+        return b;
+    }
+
+    /** Red-white-blue diagonal airmail stripes, painted into the given region. */
+    private static void stripes(Canvas c, Path region, float w, float h) {
+        c.save();
+        c.clipPath(region);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float band = 30, period = band * 4;
+        c.rotate(-45, w / 2f, h / 2f);
+        float span = (w + h) * 1.5f;
+        for (float x = -span; x < span; x += period) {
+            p.setColor(0xFFD7322E);
+            c.drawRect(x, -span, x + band, span, p);
+            p.setColor(0xFF1E4C9E);
+            c.drawRect(x + band * 2, -span, x + band * 3, span, p);
+        }
+        c.restore();
+    }
+
+    private static Path borderRegion(float w, float h, float b) {
+        Path outer = new Path();
+        outer.addRect(0, 0, w, h, Path.Direction.CW);
+        Path inner = new Path();
+        inner.addRect(b, b, w - b, h - b, Path.Direction.CW);
+        outer.op(inner, Path.Op.DIFFERENCE);
+        return outer;
     }
 
     private Bitmap makeEnvFront(Bitmap grain) {
         int w = Math.round(ew), h = Math.round(eh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        float topY = h * 0.40f, vY = h * 0.66f;
-        Path pocket = new Path();
-        pocket.moveTo(0, topY);
-        pocket.lineTo(w / 2f, vY);
-        pocket.lineTo(w, topY);
-        pocket.lineTo(w, h - 16);
-        pocket.quadTo(w, h, w - 16, h);
-        pocket.lineTo(16, h);
-        pocket.quadTo(0, h, 0, h - 16);
-        pocket.close();
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        c.save();
-        c.clipPath(pocket);
-        p.setColor(0xFFEDE2CF);
+        p.setShader(new LinearGradient(0, 0, w, h, 0xFFFBF7F0, 0xFFF1EADF, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
-        // side flaps, slightly shaded toward the middle
-        p.setShader(new LinearGradient(0, 0, w / 2f, 0, 0xFFF1E7D6, 0xFFE4D7C1, Shader.TileMode.CLAMP));
-        Path ls = new Path();
-        ls.moveTo(0, topY - 2);
-        ls.lineTo(w * 0.47f, h * 0.70f);
-        ls.lineTo(0, h);
-        ls.close();
-        c.drawPath(ls, p);
-        p.setShader(new LinearGradient(w, 0, w / 2f, 0, 0xFFF1E7D6, 0xFFE4D7C1, Shader.TileMode.CLAMP));
-        Path rs = new Path();
-        rs.moveTo(w, topY - 2);
-        rs.lineTo(w * 0.53f, h * 0.70f);
-        rs.lineTo(w, h);
-        rs.close();
-        c.drawPath(rs, p);
         p.setShader(null);
-        // the bottom flap on top, with a soft shadow along its edges
-        Path bot = new Path();
-        bot.moveTo(-4, h + 4);
-        bot.lineTo(w / 2f - 40, h * 0.58f);
-        bot.quadTo(w / 2f, h * 0.53f, w / 2f + 40, h * 0.58f);
-        bot.lineTo(w + 4, h + 4);
-        bot.close();
-        p.setColor(0xFFF2E9DA);
-        p.setShadowLayer(10, 0, -4, 0x40000000);
-        c.drawPath(bot, p);
-        p.clearShadowLayer();
-        p.setShader(new LinearGradient(0, h * 0.55f, 0, h, 0x00000000, 0x14000000, Shader.TileMode.CLAMP));
-        c.drawPath(bot, p);
-        p.setShader(null);
+        stripes(c, borderRegion(w, h, 30), w, h);
         c.drawRect(0, 0, w, h, grainPaint(grain));
-        c.restore();
-        // the pocket's top edge: a thin highlight on a crisp shadow line
-        Paint e = new Paint(Paint.ANTI_ALIAS_FLAG);
-        e.setStyle(Paint.Style.STROKE);
-        e.setStrokeWidth(3);
-        e.setColor(0x33000000);
-        Path edge = new Path();
-        edge.moveTo(0, topY);
-        edge.lineTo(w / 2f, vY);
-        edge.lineTo(w, topY);
-        c.drawPath(edge, e);
-        e.setStrokeWidth(1.5f);
-        e.setColor(0x66FFFFFF);
-        c.save();
-        c.translate(0, 2);
-        c.drawPath(edge, e);
-        c.restore();
-        e.setColor(0x22000000);
-        e.setStrokeWidth(2);
-        c.drawPath(pocket, e);
+        float sx = w - 64 - 150, sy = 62;
+        stamp(c, sx, sy, 150, 176);          // the stamp, top right
+        postmark(c, sx - 10, sy + 110);      // the postmark over its left edge
+        p.setColor(0x16000000);              // faint address lines
+        p.setStrokeWidth(2);
+        for (int i = 0; i < 3; i++) c.drawLine(w * 0.42f, h * 0.58f + i * 50, w - 90, h * 0.58f + i * 50, p);
+        edge(c, w, h);
         return b;
     }
 
-    private Path flapPath(float w, float h) {
-        Path f = new Path();
-        f.moveTo(0, 0);
-        f.lineTo(w, 0);
-        f.lineTo(w / 2f + 70, h - 30);
-        f.quadTo(w / 2f, h + 6, w / 2f - 70, h - 30);
-        f.close();
-        return f;
+    private static void stamp(Canvas c, float x, float y, float w, float h) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShadowLayer(3, 0, 2, 0x40000000);
+        p.setColor(0xFFFFFFFF);
+        c.drawRect(x, y, x + w, y + h, p);
+        p.clearShadowLayer();
+        p.setColor(0xFFF6F1E8); // perforated edge
+        float step = 14;
+        for (float i = x + step / 2; i < x + w; i += step) {
+            c.drawCircle(i, y, 4.5f, p);
+            c.drawCircle(i, y + h, 4.5f, p);
+        }
+        for (float j = y + step / 2; j < y + h; j += step) {
+            c.drawCircle(x, j, 4.5f, p);
+            c.drawCircle(x + w, j, 4.5f, p);
+        }
+        float in = 12;
+        p.setShader(new LinearGradient(x, y, x, y + h, 0xFF2C7FD0, 0xFF1A5BA6, Shader.TileMode.CLAMP));
+        c.drawRect(x + in, y + in, x + w - in, y + h - in, p);
+        p.setShader(null);
+        p.setColor(0xFFFFFFFF);
+        p.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        p.setTextSize(19);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setLetterSpacing(0.12f);
+        c.drawText("AIR MAIL", x + w / 2f, y + in + 30, p);
+        c.save(); // a little aeroplane
+        c.translate(x + w / 2f, y + h / 2f + 20);
+        c.rotate(-35);
+        Path pl = new Path();
+        pl.moveTo(0, -44);
+        pl.cubicTo(6, -40, 7, -30, 7, -20);
+        pl.lineTo(7, -8);
+        pl.lineTo(44, 10);
+        pl.lineTo(44, 18);
+        pl.lineTo(7, 8);
+        pl.lineTo(6, 30);
+        pl.lineTo(18, 38);
+        pl.lineTo(18, 44);
+        pl.lineTo(0, 39);
+        pl.lineTo(-18, 44);
+        pl.lineTo(-18, 38);
+        pl.lineTo(-6, 30);
+        pl.lineTo(-7, 8);
+        pl.lineTo(-44, 18);
+        pl.lineTo(-44, 10);
+        pl.lineTo(-7, -8);
+        pl.lineTo(-7, -20);
+        pl.cubicTo(-7, -30, -6, -40, 0, -44);
+        pl.close();
+        c.drawPath(pl, p);
+        c.restore();
+    }
+
+    private static void postmark(Canvas c, float cx, float cy) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(0xB8C8323A);
+        p.setStrokeWidth(5);
+        c.drawCircle(cx, cy, 70, p);
+        p.setStrokeWidth(2.5f);
+        c.drawCircle(cx, cy, 52, p);
+        p.setStrokeWidth(4); // wavy cancellation lines
+        for (int i = 0; i < 4; i++) {
+            Path wv = new Path();
+            float y = cy - 42 + i * 28;
+            wv.moveTo(cx - 300, y);
+            for (float x = cx - 300; x <= cx - 64; x += 4) wv.lineTo(x, y + (float) Math.sin((x - cx) / 14f) * 6);
+            c.drawPath(wv, p);
+        }
+        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        t.setColor(0xB8C8323A);
+        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        t.setTextAlign(Paint.Align.CENTER);
+        t.setTextSize(17);
+        String date = new SimpleDateFormat("dd MMM yyyy", Locale.US).format(new Date()).toUpperCase(Locale.US);
+        c.drawText(date, cx, cy + 6, t);
+        t.setTextSize(15);
+        t.setLetterSpacing(0.25f);
+        Path ring = new Path();
+        ring.addArc(new RectF(cx - 61, cy - 61, cx + 61, cy + 61), 200, 140);
+        c.drawTextOnPath("PLATEN", ring, 0, 0, t);
+        Path ring2 = new Path();
+        ring2.addArc(new RectF(cx - 61, cy - 61, cx + 61, cy + 61), 160, -140);
+        c.drawTextOnPath("AIR MAIL", ring2, 0, 14, t);
+    }
+
+    private static void edge(Canvas c, float w, float h) {
+        Paint e = new Paint(Paint.ANTI_ALIAS_FLAG);
+        e.setStyle(Paint.Style.STROKE);
+        e.setStrokeWidth(2);
+        e.setColor(0x26000000);
+        c.drawRect(1, 1, w - 1, h - 1, e);
+    }
+
+    /** The back: striped border, and the seams of the side and bottom flaps. */
+    private Bitmap makeEnvBack(Bitmap grain) {
+        int w = Math.round(ew), h = Math.round(eh);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFF6F1E8);
+        c.drawRect(0, 0, w, h, p);
+        stripes(c, borderRegion(w, h, 30), w, h);
+        Path ls = new Path(); // side flaps, slightly shaded
+        ls.moveTo(0, 0);
+        ls.lineTo(w * 0.46f, h * 0.55f);
+        ls.lineTo(0, h);
+        ls.close();
+        p.setShader(new LinearGradient(0, 0, w * 0.46f, 0, 0x00000000, 0x12000000, Shader.TileMode.CLAMP));
+        c.drawPath(ls, p);
+        Path rs = new Path();
+        rs.moveTo(w, 0);
+        rs.lineTo(w * 0.54f, h * 0.55f);
+        rs.lineTo(w, h);
+        rs.close();
+        p.setShader(new LinearGradient(w, 0, w * 0.54f, 0, 0x00000000, 0x12000000, Shader.TileMode.CLAMP));
+        c.drawPath(rs, p);
+        p.setShader(null);
+        Path bot = new Path(); // the bottom flap over them
+        bot.moveTo(0, h);
+        bot.lineTo(w / 2f - 50, h * 0.5f);
+        bot.quadTo(w / 2f, h * 0.45f, w / 2f + 50, h * 0.5f);
+        bot.lineTo(w, h);
+        bot.close();
+        c.save();
+        c.clipPath(bot);
+        p.setColor(0xFFF8F4EC);
+        c.drawRect(0, 0, w, h, p);
+        stripes(c, borderRegion(w, h, 30), w, h);
+        c.restore();
+        Paint s = new Paint(Paint.ANTI_ALIAS_FLAG);
+        s.setStyle(Paint.Style.STROKE);
+        s.setStrokeWidth(3);
+        s.setShadowLayer(6, 0, -3, 0x33000000);
+        s.setColor(0x22000000);
+        c.drawPath(bot, s);
+        s.clearShadowLayer();
+        s.setStrokeWidth(2);
+        s.setColor(0x1A000000);
+        c.drawLine(0, 0, w * 0.46f, h * 0.55f, s);
+        c.drawLine(w, 0, w * 0.54f, h * 0.55f, s);
+        c.drawRect(0, 0, w, h, grainPaint(grain));
+        s.setColor(0x33000000); // the opening along the top edge
+        s.setStrokeWidth(3);
+        c.drawLine(0, 1.5f, w, 1.5f, s);
+        edge(c, w, h);
+        return b;
     }
 
     private Bitmap makeFlap(Bitmap grain, boolean inside) {
         int w = Math.round(ew), h = Math.round(flapH);
-        Bitmap b = Bitmap.createBitmap(w, h + 8, Bitmap.Config.ARGB_8888);
+        Bitmap b = Bitmap.createBitmap(w, h + 6, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Path f = flapPath(w, h);
+        Path f = new Path();
+        f.moveTo(0, 0);
+        f.lineTo(w, 0);
+        f.lineTo(w / 2f + 60, h - 24);
+        f.quadTo(w / 2f, h + 4, w / 2f - 60, h - 24);
+        f.close();
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setShader(new LinearGradient(0, 0, 0, h, inside ? 0xFFE4D7C1 : 0xFFF3EADC,
-                inside ? 0xFFEDE2CF : 0xFFE9DDC9, Shader.TileMode.CLAMP));
+        p.setColor(inside ? 0xFFEDE6DA : 0xFFF9F5EE);
+        if (!inside) p.setShadowLayer(4, 0, 2, 0x30000000);
         c.drawPath(f, p);
-        p.setShader(null);
-        if (inside) { // the patterned liner, inset from the edge
-            c.save();
+        p.clearShadowLayer();
+        if (!inside) { // stripes along the flap's slanted edges
             Matrix mm = new Matrix();
-            mm.setScale((w - 34f) / w, (h - 26f) / h, w / 2f, 0);
-            Path in = new Path(f);
-            in.transform(mm);
-            c.clipPath(in);
-            liner(c, w, h);
+            mm.setScale((w - 80f) / w, (h - 50f) / h, w / 2f, 0);
+            Path innerF = new Path(f);
+            innerF.transform(mm);
+            Path band = new Path(f);
+            band.op(innerF, Path.Op.DIFFERENCE);
+            stripes(c, band, w, h);
+        } else { // a hint of glue along the edge
+            Paint g = new Paint(Paint.ANTI_ALIAS_FLAG);
+            g.setStyle(Paint.Style.STROKE);
+            g.setStrokeWidth(18);
+            g.setColor(0x14806A3A);
+            Matrix mm = new Matrix();
+            mm.setScale((w - 30f) / w, (h - 18f) / h, w / 2f, 0);
+            Path gp = new Path(f);
+            gp.transform(mm);
+            c.save();
+            c.clipPath(f);
+            c.drawPath(gp, g);
             c.restore();
         }
         c.save();
@@ -526,104 +613,12 @@ final class EnvelopeAnim {
         Paint e = new Paint(Paint.ANTI_ALIAS_FLAG);
         e.setStyle(Paint.Style.STROKE);
         e.setStrokeWidth(2);
-        e.setColor(0x2E000000);
+        e.setColor(0x2A000000);
         c.drawPath(f, e);
         return b;
     }
 
-    private Bitmap makeSeal() {
-        int s = 170;
-        float cx = s / 2f, cy = s / 2f;
-        Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // an uneven pool of wax
-        Path blob = new Path();
-        Random r = new Random(11);
-        int pts = 22;
-        for (int i = 0; i <= pts; i++) {
-            double a = i * 2 * Math.PI / pts;
-            float rad = 66 + (i == pts ? 0 : r.nextFloat() * 10 - 5);
-            float x = cx + (float) Math.cos(a) * rad, y = cy + (float) Math.sin(a) * rad;
-            if (i == 0) blob.moveTo(x, y);
-            else blob.lineTo(x, y);
-        }
-        blob.close();
-        p.setShadowLayer(5, 0, 3, 0x66000000);
-        p.setShader(new RadialGradient(cx - 18, cy - 22, 90, 0xFFC23A3F, 0xFF6A1216, Shader.TileMode.CLAMP));
-        c.drawPath(blob, p);
-        p.clearShadowLayer();
-        // the pressed ring
-        p.setShader(null);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(5);
-        p.setColor(0x66000000);
-        c.drawCircle(cx + 1, cy + 2, 44, p);
-        p.setColor(0x40FFFFFF);
-        p.setStrokeWidth(3);
-        c.drawCircle(cx - 1, cy - 1, 44, p);
-        // an embossed star
-        p.setStyle(Paint.Style.FILL);
-        Path star = new Path();
-        for (int i = 0; i < 10; i++) {
-            double a = -Math.PI / 2 + i * Math.PI / 5;
-            float rad = i % 2 == 0 ? 28 : 11;
-            float x = cx + (float) Math.cos(a) * rad, y = cy + (float) Math.sin(a) * rad;
-            if (i == 0) star.moveTo(x, y);
-            else star.lineTo(x, y);
-        }
-        star.close();
-        c.save();
-        c.translate(1.5f, 2);
-        p.setColor(0x80000000);
-        c.drawPath(star, p);
-        c.restore();
-        c.save();
-        c.translate(-1, -1);
-        p.setColor(0x55FFC9C0);
-        c.drawPath(star, p);
-        c.restore();
-        p.setColor(0xFF8E1E23);
-        c.drawPath(star, p);
-        // a glossy highlight
-        p.setShader(new RadialGradient(cx - 26, cy - 30, 26, 0x70FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-        c.drawCircle(cx - 26, cy - 30, 26, p);
-        return b;
-    }
-
-    private Bitmap makeFoldBack(Bitmap grain, int paper) {
-        int w = Math.round(lw), h = Math.max(2, Math.round(ph));
-        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        c.drawColor(shade(paper, 0.95f));
-        // the writing faintly showing through the paper, mirrored
-        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        p.setAlpha(16);
-        c.save();
-        c.scale(-1, 1, w / 2f, 0);
-        int bh = page.getHeight();
-        c.drawBitmap(page, new Rect(0, 0, page.getWidth(), Math.round(bh / (float) n)), new RectF(0, 0, w, h), p);
-        c.restore();
-        Paint g = new Paint();
-        g.setShader(new LinearGradient(0, 0, 0, h, 0x18FFFFFF, 0x1E000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h, g);
-        c.drawRect(0, 0, w, h, grainPaint(grain));
-        // folded edge at the bottom: a little paper thickness
-        g.setShader(null);
-        g.setColor(0x30000000);
-        c.drawRect(0, h - 4, w, h, g);
-        g.setColor(0x26FFFFFF);
-        c.drawRect(0, h - 6, w, h - 4, g);
-        g.setColor(0x1A000000);
-        c.drawRect(0, 0, w, 2, g);
-        return b;
-    }
-
     // ================================================================= helpers
-
-    private static int cl(int v) {
-        return v < 0 ? 0 : v > 255 ? 255 : v;
-    }
 
     private static int shade(int c, float f) {
         return Color.rgb(Math.round(Color.red(c) * f), Math.round(Color.green(c) * f), Math.round(Color.blue(c) * f));
@@ -651,7 +646,7 @@ final class EnvelopeAnim {
     }
 
     private static float easeOutBack(float k) {
-        float c1 = 1.2f, c3 = c1 + 1;
+        float c1 = 1.1f, c3 = c1 + 1;
         float u = k - 1;
         return 1 + c3 * u * u * u + c1 * u * u;
     }
