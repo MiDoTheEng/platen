@@ -44,6 +44,7 @@ final class EnvelopeAnim {
     private final float ew = 820, eh = 580, flapH = 300;
     private final float ecx = W / 2f, ecy = H * 0.52f;
     private final boolean lamp;
+    private final int align;
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, flapOut, flapIn, packet;
 
@@ -55,8 +56,10 @@ final class EnvelopeAnim {
     private final RectF rf = new RectF();
     private final LightingColorFilter envDim;
 
-    EnvelopeAnim(Bitmap page, boolean lamp) {
+    /** align: 0 top, 1 middle, 2 bottom — where the writing sits on the A4 page. */
+    EnvelopeAnim(Bitmap page, boolean lamp, int align) {
         this.lamp = lamp;
+        this.align = align;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
         qw = sw / 2f;
@@ -186,7 +189,6 @@ final class EnvelopeAnim {
                 sr.set(Math.round(qw), Math.round(qh), Math.round(sw), Math.round(sh));
                 quad(c, sheetBack, sr, 1 - 0.4f * sin, false);
             }
-            crease(c, x0 + qw, top0, x0 + qw, top0 + qh, true);
             return;
         }
 
@@ -208,8 +210,6 @@ final class EnvelopeAnim {
             // still folded up over the letter its blank back faces us; laid down, its writing
             quad(c, cos < 0 ? sheetBack : sheet, sr, 1 - 0.35f * sin, false);
         }
-        crease(c, x0, hinge, x0 + sw, hinge, false);
-        crease(c, cx, top0, cx, top0 + visH, true);
     }
 
     // ================================================================= pieces
@@ -251,17 +251,6 @@ final class EnvelopeAnim {
         shp.setShadowLayer(36, 0, 22, Color.argb((int) (150 * k), 0, 0, 0));
         c.drawRect(x + 8, y + 8, x + w - 8, y + h, shp);
         shp.clearShadowLayer();
-    }
-
-    private void crease(Canvas c, float x1, float y1, float x2, float y2, boolean vertical) {
-        int[] cols = {0x00000000, 0x1E000000, 0x26FFFFFF, 0x00FFFFFF};
-        float[] pos = {0f, 0.45f, 0.55f, 1f};
-        shp.setShader(vertical
-                ? new LinearGradient(x1 - 8, 0, x1 + 8, 0, cols, pos, Shader.TileMode.CLAMP)
-                : new LinearGradient(0, y1 - 8, 0, y1 + 8, cols, pos, Shader.TileMode.CLAMP));
-        if (vertical) c.drawRect(x1 - 8, y1, x1 + 8, y2, shp);
-        else c.drawRect(x1, y1 - 8, x2, y1 + 8, shp);
-        shp.setShader(null);
     }
 
     private void proj(float x, float y, float z, int i) {
@@ -324,37 +313,120 @@ final class EnvelopeAnim {
         return p;
     }
 
+    /** A walnut desk: planks with wavy grain, lit by a soft pool of light, darker at the edges. */
     private Bitmap makeBackground() {
         int w = W / 2, h = H / 2;
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int in = lamp ? 0xFF3B2A2C : 0xFF5A4A3E, out = lamp ? 0xFF0E0A0C : 0xFF1A1410;
-        p.setShader(new RadialGradient(w * 0.5f, h * 0.4f, h * 0.75f, in, out, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h, p);
-        p.setShader(null);
-        Random r = new Random(3);
-        for (int i = 0; i < 80; i++) { // wood grain of the desk
-            float y = r.nextFloat() * h;
-            p.setColor(Color.argb(5 + r.nextInt(9), r.nextBoolean() ? 255 : 0, 210, 170));
-            p.setStrokeWidth(1 + r.nextFloat() * 3);
-            c.drawLine(0, y, w, y + (r.nextFloat() - 0.5f) * 26, p);
+        int[] px = new int[w * h];
+        float plank = 118;
+        Random rnd = new Random(5);
+        float[] tone = new float[12], phase = new float[12];
+        for (int i = 0; i < tone.length; i++) {
+            tone[i] = 0.82f + rnd.nextFloat() * 0.3f;
+            phase[i] = rnd.nextFloat() * 100;
         }
+        int dark = 0x2E1A0F, light = 0x7C4F2C;
+        float lcx = w * 0.5f, lcy = h * 0.42f, lr = h * 0.75f;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int pi = Math.min(tone.length - 1, (int) (x / plank));
+                float lx = x - pi * plank;
+                float warp = fbm(x * 0.012f + phase[pi], y * 0.0035f) * 34;
+                float ring = (float) Math.sin((lx + warp) * 0.21f + phase[pi]);
+                float g = (float) Math.pow(ring * 0.5f + 0.5f, 2.2f);
+                float fine = fbm(x * 0.15f, y * 0.012f + phase[pi]);
+                float k = (0.30f + 0.38f * g + 0.32f * fine) * tone[pi];
+                if (lx < 1.5f) k *= 0.35f;        // seam between planks
+                else if (lx < 3f) k *= 1.12f;     // its lit edge
+                float r = mix((dark >> 16) & 255, (light >> 16) & 255, k);
+                float gg = mix((dark >> 8) & 255, (light >> 8) & 255, k);
+                float bb = mix(dark & 255, light & 255, k);
+                float dx = (x - lcx) / lr, dy = (y - lcy) / lr; // a warm pool of light
+                float lit = Math.max(0.18f, 1.05f - (dx * dx + dy * dy) * 1.1f);
+                if (lamp) lit *= 0.45f;
+                px[y * w + x] = Color.rgb(cl((int) (r * lit * 1.05f)), cl((int) (gg * lit)), cl((int) (bb * lit * 0.92f)));
+            }
+        }
+        b.setPixels(px, 0, w, 0, 0, w, h);
+        Canvas c = new Canvas(b); // a soft sheen on the varnish
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new RadialGradient(w * 0.42f, h * 0.3f, w * 0.7f, lamp ? 0x22FFB070 : 0x26FFE2C0, 0x00FFE2C0,
+                Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
         return b;
     }
 
-    /** The A4 sheet with the typed page on it (shrunk only if it is longer than A4). */
+    private static float mix(float a, float b, float k) {
+        return a + (b - a) * Math.max(0f, Math.min(1.2f, k));
+    }
+
+    private static int cl(int v) {
+        return v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+
+    private static float hash(int x, int y) {
+        int n = x * 374761393 + y * 668265263;
+        n = (n ^ (n >>> 13)) * 1274126177;
+        return ((n ^ (n >>> 16)) & 0xFFFF) / 65535f;
+    }
+
+    private static float noise(float x, float y) {
+        int xi = (int) Math.floor(x), yi = (int) Math.floor(y);
+        float fx = x - xi, fy = y - yi;
+        float u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+        float a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+        return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    }
+
+    private static float fbm(float x, float y) {
+        return noise(x, y) * 0.55f + noise(x * 2.1f, y * 2.1f) * 0.3f + noise(x * 4.3f, y * 4.3f) * 0.15f;
+    }
+
+    /**
+     * The A4 sheet with the writing on it. The writing is found in the page (its ink bounds),
+     * then placed at the top, middle or bottom, centred across; it shrinks only if it does not fit.
+     */
     private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain) {
         int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.drawColor(paper);
-        float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
-        float dw = page.getWidth() * s, dh = page.getHeight() * s;
+        Rect box = lamp ? null : inkBounds(page, paper);
+        Rect part = box != null ? box : new Rect(0, 0, page.getWidth(), page.getHeight());
+        float maxW = box != null ? w * 0.84f : w, maxH = box != null ? h * 0.86f : h;
+        float s = Math.min(1f, Math.min(maxW / part.width(), maxH / part.height()));
+        float dw = part.width() * s, dh = part.height() * s;
+        float x = (w - dw) / 2f;
+        float margin = box != null ? h * 0.08f : 0;
+        float y = align == 0 ? margin : align == 2 ? h - margin - dh : (h - dh) / 2f;
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        c.drawBitmap(page, null, new RectF((w - dw) / 2f, 0, (w + dw) / 2f, dh), p);
+        c.drawBitmap(page, part, new RectF(x, y, x + dw, y + dh), p);
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
+    }
+
+    /** The rectangle holding the writing (anything clearly darker than the paper), with a little room. */
+    private static Rect inkBounds(Bitmap page, int paper) {
+        int w = page.getWidth(), h = page.getHeight();
+        int l0 = (Color.red(paper) * 3 + Color.green(paper) * 6 + Color.blue(paper)) / 10;
+        int[] row = new int[w];
+        int minX = w, maxX = -1, minY = h, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            page.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                int v = row[x];
+                int l = (Color.red(v) * 3 + Color.green(v) * 6 + Color.blue(v)) / 10;
+                if (l < l0 - 55) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < 0) return null;
+        int pad = 18;
+        return new Rect(Math.max(0, minX - pad), Math.max(0, minY - pad), Math.min(w, maxX + pad), Math.min(h, maxY + pad));
     }
 
     /** The other side of the sheet: blank, with the writing faintly showing through. */
@@ -522,7 +594,10 @@ final class EnvelopeAnim {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setColor(0xFFF6F1E8);
         c.drawRect(0, 0, w, h, p);
-        stripes(c, borderRegion(w, h, 30), w, h);
+        // stripes round the edge, but not on the part the flap covers (plain once it opens)
+        Path border = borderRegion(w, h, 30);
+        border.op(flapShape(w, flapH + 8), Path.Op.DIFFERENCE);
+        stripes(c, border, w, h);
         Path ls = new Path(); // side flaps, slightly shaded
         ls.moveTo(0, 0);
         ls.lineTo(w * 0.46f, h * 0.55f);
@@ -573,12 +648,7 @@ final class EnvelopeAnim {
         int w = Math.round(ew), h = Math.round(flapH);
         Bitmap b = Bitmap.createBitmap(w, h + 6, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Path f = new Path();
-        f.moveTo(0, 0);
-        f.lineTo(w, 0);
-        f.lineTo(w / 2f + 60, h - 24);
-        f.quadTo(w / 2f, h + 4, w / 2f - 60, h - 24);
-        f.close();
+        Path f = flapShape(w, h);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setColor(inside ? 0xFFEDE6DA : 0xFFF9F5EE);
         if (!inside) p.setShadowLayer(4, 0, 2, 0x30000000);
@@ -616,6 +686,16 @@ final class EnvelopeAnim {
         e.setColor(0x2A000000);
         c.drawPath(f, e);
         return b;
+    }
+
+    private static Path flapShape(float w, float h) {
+        Path f = new Path();
+        f.moveTo(0, 0);
+        f.lineTo(w, 0);
+        f.lineTo(w / 2f + 60, h - 24);
+        f.quadTo(w / 2f, h + 4, w / 2f - 60, h - 24);
+        f.close();
+        return f;
     }
 
     // ================================================================= helpers

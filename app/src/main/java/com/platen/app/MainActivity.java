@@ -301,12 +301,26 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .setTitle("Letter in an envelope")
                 .setItems(new String[]{"Video (MP4) · share", "GIF · share",
                         "Video (MP4) · save to gallery", "GIF · save to gallery"}, (d, which) ->
-                        makeEnvelope(which == 0 || which == 2, which >= 2))
+                        pickAlign(which == 0 || which == 2, which >= 2))
+                .show();
+    }
+
+    /** Where the writing sits on the A4 page: top, middle or bottom (remembered). */
+    private void pickAlign(boolean video, boolean save) {
+        final int[] choice = {prefs.getInt("envAlign", 1)};
+        new AlertDialog.Builder(this)
+                .setTitle("Writing on the page")
+                .setSingleChoiceItems(new String[]{"Top", "Middle", "Bottom"}, choice[0], (d, w) -> choice[0] = w)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Seal it", (d, w) -> {
+                    prefs.edit().putInt("envAlign", choice[0]).apply();
+                    makeEnvelope(video, save, choice[0]);
+                })
                 .show();
     }
 
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save) {
+    private void makeEnvelope(boolean video, boolean save, int align) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
@@ -323,7 +337,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lamp);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, align);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;
