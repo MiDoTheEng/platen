@@ -44,7 +44,7 @@ final class EnvelopeAnim {
     private final float ew = 820, eh = 580, flapH = 300;
     private final float ecx = W / 2f, ecy = H * 0.52f;
     private final boolean lamp;
-    private final int align;
+    private final int align, side;
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, flapOut, flapIn, packet;
 
@@ -56,10 +56,14 @@ final class EnvelopeAnim {
     private final RectF rf = new RectF();
     private final LightingColorFilter envDim;
 
-    /** align: 0 top, 1 middle, 2 bottom — where the writing sits on the A4 page. */
-    EnvelopeAnim(Bitmap page, boolean lamp, int align) {
+    /**
+     * align: 0 top, 1 middle, 2 bottom; side: 0 left, 1 centre, 2 right — where the writing
+     * sits on the A4 page.
+     */
+    EnvelopeAnim(Bitmap page, boolean lamp, int align, int side) {
         this.lamp = lamp;
         this.align = align;
+        this.side = side;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
         qw = sw / 2f;
@@ -396,7 +400,8 @@ final class EnvelopeAnim {
         float maxW = box != null ? w * 0.84f : w, maxH = box != null ? h * 0.86f : h;
         float s = Math.min(1f, Math.min(maxW / part.width(), maxH / part.height()));
         float dw = part.width() * s, dh = part.height() * s;
-        float x = (w - dw) / 2f;
+        float mx = box != null ? w * 0.08f : 0;
+        float x = side == 0 ? mx : side == 2 ? w - mx - dw : (w - dw) / 2f;
         float margin = box != null ? h * 0.08f : 0;
         float y = align == 0 ? margin : align == 2 ? h - margin - dh : (h - dh) / 2f;
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);

@@ -305,22 +305,58 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .show();
     }
 
-    /** Where the writing sits on the A4 page: top, middle or bottom (remembered). */
+    /** Where the writing sits on the A4 page: top / middle / bottom and left / centre / right (remembered). */
     private void pickAlign(boolean video, boolean save) {
-        final int[] choice = {prefs.getInt("envAlign", 1)};
+        float dp = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (22 * dp);
+        box.setPadding(pad, (int) (8 * dp), pad, 0);
+        final android.widget.RadioGroup vert = group(box, "Up and down", new String[]{"Top", "Middle", "Bottom"},
+                prefs.getInt("envAlign", 1));
+        final android.widget.RadioGroup horiz = group(box, "Across", new String[]{"Left", "Centre", "Right"},
+                prefs.getInt("envSide", 1));
         new AlertDialog.Builder(this)
                 .setTitle("Writing on the page")
-                .setSingleChoiceItems(new String[]{"Top", "Middle", "Bottom"}, choice[0], (d, w) -> choice[0] = w)
+                .setView(box)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Seal it", (d, w) -> {
-                    prefs.edit().putInt("envAlign", choice[0]).apply();
-                    makeEnvelope(video, save, choice[0]);
+                    int a = checkedIndex(vert), sd = checkedIndex(horiz);
+                    prefs.edit().putInt("envAlign", a).putInt("envSide", sd).apply();
+                    makeEnvelope(video, save, a, sd);
                 })
                 .show();
     }
 
+    private android.widget.RadioGroup group(android.widget.LinearLayout parent, String title, String[] names, int checked) {
+        float dp = getResources().getDisplayMetrics().density;
+        android.widget.TextView label = new android.widget.TextView(this);
+        label.setText(title);
+        label.setTextSize(13);
+        label.setPadding(0, (int) (10 * dp), 0, (int) (2 * dp));
+        parent.addView(label);
+        android.widget.RadioGroup g = new android.widget.RadioGroup(this);
+        g.setOrientation(android.widget.RadioGroup.HORIZONTAL);
+        for (int i = 0; i < names.length; i++) {
+            android.widget.RadioButton r = new android.widget.RadioButton(this);
+            r.setText(names[i]);
+            r.setId(android.view.View.generateViewId());
+            r.setTag(i);
+            r.setPadding(0, 0, (int) (14 * dp), 0);
+            g.addView(r);
+            if (i == checked) r.setChecked(true);
+        }
+        parent.addView(g);
+        return g;
+    }
+
+    private static int checkedIndex(android.widget.RadioGroup g) {
+        android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
+        return v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
+    }
+
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save, int align) {
+    private void makeEnvelope(boolean video, boolean save, int align, int side) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
@@ -337,7 +373,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, align);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lamp, align, side);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;
