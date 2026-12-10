@@ -308,11 +308,11 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     /** Builds the envelope animation off the main thread, then shares or saves it. */
     private void makeEnvelope(boolean video, boolean save) {
         if (editor == null) return;
-        final Bitmap page = editor.renderPage(560);
-        final int paper = editor.paperColor();
+        // the page at the width it fills on screen in the video, so it stays sharp
+        final Bitmap page = editor.renderPage(Math.round(EnvelopeAnim.W * 0.9f));
         final boolean lamp = editor.isLamp();
         final AlertDialog wait = new AlertDialog.Builder(this)
-                .setMessage(video ? "Sealing your letter… (about 10 seconds)" : "Sealing your letter…")
+                .setMessage(video ? "Sealing your letter… (about 20 seconds)" : "Sealing your letter…")
                 .setCancelable(false)
                 .show();
         File dir = ShareProvider.dir(this);
@@ -323,7 +323,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, paper, lamp);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lamp);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;

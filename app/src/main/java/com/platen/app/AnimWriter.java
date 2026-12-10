@@ -6,7 +6,14 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
-import android.os.SystemClock;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.opengl.GLUtils;
 import android.view.Surface;
 
 import java.io.BufferedOutputStream;
@@ -15,6 +22,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.Arrays;
 
 /** Turns an {@link EnvelopeAnim} into an animated GIF or an MP4 video. No libraries. */
@@ -26,49 +35,63 @@ final class AnimWriter {
     // ================================================================== MP4
 
     /**
-     * Encodes the animation as H.264 MP4 (720x1280, ~30 fps). Frames are drawn straight onto
-     * the encoder's surface in real time, so the video plays at the right speed.
+     * Encodes the animation as H.264 MP4 in full HD (1080x1920), falling back to 720x1280 on
+     * encoders that refuse it. Each frame is drawn into a bitmap, uploaded through OpenGL to the
+     * encoder's surface and stamped with its exact time, so playback is smooth however long a
+     * frame took to draw.
      */
     static void writeVideo(EnvelopeAnim anim, File out) throws IOException {
-        int w = EnvelopeAnim.W, h = EnvelopeAnim.H;
+        int[][] sizes = {{1080, 1920, 16_000_000}, {720, 1280, 9_000_000}};
+        Exception last = null;
+        for (int[] sz : sizes) {
+            try {
+                encode(anim, out, sz[0], sz[1], sz[2]);
+                return;
+            } catch (Exception e) {
+                last = e;
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+            }
+        }
+        throw new IOException(last);
+    }
+
+    private static void encode(EnvelopeAnim anim, File out, int w, int h, int bitrate) throws IOException {
         MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
         MediaCodec enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
         MediaMuxer mux = null;
         Surface in = null;
+        GlFrame gl = null;
+        Bitmap frame = null;
         try {
             enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             in = enc.createInputSurface();
             enc.start();
+            gl = new GlFrame(in, w, h);
             mux = new MediaMuxer(out.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             Drain d = new Drain(enc, mux);
 
-            float dur = anim.duration;
-            long frameMs = 33;
-            long start = SystemClock.uptimeMillis();
-            int frames = (int) Math.ceil(dur * 1000 / frameMs) + 1;
+            frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(frame);
+            c.scale(w / (float) EnvelopeAnim.W, h / (float) EnvelopeAnim.H);
+            int fps = 30;
+            int frames = (int) Math.ceil(anim.duration * fps) + 1;
             for (int i = 0; i < frames; i++) {
-                float t = Math.min(dur, i * frameMs / 1000f);
-                Canvas c;
-                try {
-                    c = in.lockHardwareCanvas();
-                } catch (Exception e) {
-                    c = in.lockCanvas(null);
-                }
-                anim.draw(c, t);
-                in.unlockCanvasAndPost(c);
+                anim.draw(c, Math.min(anim.duration, i / (float) fps));
+                gl.draw(frame, i == 0);
+                gl.present(i * 1_000_000_000L / fps);
                 d.drain(false);
-                long due = start + (i + 1) * frameMs;
-                long wait = due - SystemClock.uptimeMillis();
-                if (wait > 0) SystemClock.sleep(wait);
             }
             enc.signalEndOfInputStream();
             d.drain(true);
+            if (!d.started) throw new IOException("encoder produced nothing");
         } finally {
+            if (gl != null) gl.release();
             try {
                 enc.stop();
             } catch (Exception ignored) {
@@ -82,6 +105,93 @@ final class AnimWriter {
                 }
                 mux.release();
             }
+            if (frame != null) frame.recycle();
+        }
+    }
+
+    /** A minimal EGL/GLES2 bridge: shows a bitmap on the encoder surface with a timestamp. */
+    private static final class GlFrame {
+        private final EGLDisplay dpy;
+        private final EGLContext ctx;
+        private final EGLSurface surf;
+        private final int prog, tex, aPos, aTex, w, h;
+        private final FloatBuffer quad;
+
+        GlFrame(Surface s, int w, int h) {
+            this.w = w;
+            this.h = h;
+            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] ver = new int[2];
+            if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) throw new RuntimeException("egl init");
+            int[] attr = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    0x3142 /* EGL_RECORDABLE_ANDROID */, 1, EGL14.EGL_NONE};
+            EGLConfig[] cfg = new EGLConfig[1];
+            int[] num = new int[1];
+            if (!EGL14.eglChooseConfig(dpy, attr, 0, cfg, 0, 1, num, 0) || num[0] == 0)
+                throw new RuntimeException("egl config");
+            ctx = EGL14.eglCreateContext(dpy, cfg[0], EGL14.EGL_NO_CONTEXT,
+                    new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            surf = EGL14.eglCreateWindowSurface(dpy, cfg[0], s, new int[]{EGL14.EGL_NONE}, 0);
+            if (!EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) throw new RuntimeException("egl current");
+
+            String vs = "attribute vec4 aPos; attribute vec2 aTex; varying vec2 vTex;"
+                    + "void main(){ gl_Position = aPos; vTex = aTex; }";
+            String fs = "precision mediump float; varying vec2 vTex; uniform sampler2D uTex;"
+                    + "void main(){ gl_FragColor = texture2D(uTex, vTex); }";
+            prog = GLES20.glCreateProgram();
+            GLES20.glAttachShader(prog, shader(GLES20.GL_VERTEX_SHADER, vs));
+            GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER, fs));
+            GLES20.glLinkProgram(prog);
+            aPos = GLES20.glGetAttribLocation(prog, "aPos");
+            aTex = GLES20.glGetAttribLocation(prog, "aTex");
+            int[] t = new int[1];
+            GLES20.glGenTextures(1, t, 0);
+            tex = t[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            float[] v = {-1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0};
+            quad = ByteBuffer.allocateDirect(v.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            quad.put(v).position(0);
+        }
+
+        private static int shader(int type, String code) {
+            int s = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(s, code);
+            GLES20.glCompileShader(s);
+            return s;
+        }
+
+        void draw(Bitmap b, boolean first) {
+            GLES20.glViewport(0, 0, w, h);
+            GLES20.glUseProgram(prog);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
+            if (first) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0);
+            else GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, b);
+            quad.position(0);
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad);
+            GLES20.glEnableVertexAttribArray(aPos);
+            quad.position(2);
+            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quad);
+            GLES20.glEnableVertexAttribArray(aTex);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        }
+
+        void present(long nanos) {
+            EGLExt.eglPresentationTimeANDROID(dpy, surf, nanos);
+            EGL14.eglSwapBuffers(dpy, surf);
+        }
+
+        void release() {
+            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            EGL14.eglDestroySurface(dpy, surf);
+            EGL14.eglDestroyContext(dpy, ctx);
+            EGL14.eglReleaseThread();
+            EGL14.eglTerminate(dpy);
         }
     }
 
@@ -126,10 +236,10 @@ final class AnimWriter {
 
     // ================================================================== GIF
 
-    private static final int GW = 360, GH = 640;
+    private static final int GW = 432, GH = 768;
     private static final int[] BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
-    /** Writes a looping GIF (360x640, ~14 fps), holding the opened letter at the end. */
+    /** Writes a looping GIF (432x768, ~14 fps), holding the opened letter at the end. */
     static void writeGif(EnvelopeAnim anim, File out) throws IOException {
         Bitmap frame = Bitmap.createBitmap(GW, GH, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(frame);
@@ -138,7 +248,7 @@ final class AnimWriter {
 
         // one shared palette, built from a few telling moments of the animation
         int[] hist = new int[32768];
-        for (float t : new float[]{0.95f, 2.4f, 3.3f, anim.holdStart() + 0.1f}) {
+        for (float t : new float[]{1.1f, 2.9f, 4.0f, anim.holdStart(), anim.duration}) {
             anim.draw(c, Math.min(anim.duration, t));
             frame.getPixels(px, 0, GW, 0, 0, GW, GH);
             for (int v : px) hist[((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F)]++;
@@ -151,7 +261,7 @@ final class AnimWriter {
             byte[] idx = new byte[GW * GH];
             float step = 0.07f;
             float hold = anim.holdStart();
-            for (float t = 0; t < hold; t += step) {
+            for (float t = 0; t < hold; t += step) { // includes the slow pan down a long page
                 anim.draw(c, t);
                 index(frame, px, idx, lut);
                 writeFrame(os, idx, 7);
