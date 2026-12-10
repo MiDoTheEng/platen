@@ -46,7 +46,7 @@ final class EnvelopeAnim {
     private final boolean lamp;
     private final int side;
 
-    private final Bitmap bg, sheet, sheetBack, envFront, envBack, flapOut, flapIn, packet;
+    private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
 
     private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -73,6 +73,7 @@ final class EnvelopeAnim {
         sheetBack = makeSheetBack(paper, grain);
         envFront = makeEnvFront(grain);
         envBack = makeEnvBack(grain);
+        envInside = makeEnvInside(grain);
         flapOut = makeFlap(grain, false);
         flapIn = makeFlap(grain, true);
         // the face of the folded letter is the same quarter that shows when the side fold opens
@@ -117,6 +118,7 @@ final class EnvelopeAnim {
                     proj(ecx - hw * cos, top, -hw * sin, 2);
                     proj(ecx - hw * cos, bot, -hw * sin, 4);
                     proj(ecx + hw * cos, bot, hw * sin, 6);
+                    quad(c, envInside, null, 0.7f - 0.3f * cos, true);
                     quad(c, envBack, null, 0.7f - 0.3f * cos, true);
                     float fh = flapOut.getHeight();
                     proj(ecx + hw * cos, top, hw * sin, 0);
@@ -142,7 +144,10 @@ final class EnvelopeAnim {
             c.save();
             c.translate(0, edy);
             c.rotate(erot, ecx, ecy);
-            envShadow(c, left, top); // nothing behind the V opening: it is see-through
+            shadow(c, left, top, ew, eh, 1f);
+            fp.setColorFilter(envDim);
+            c.drawBitmap(envInside, left, top, fp); // the inside of the envelope, seen through the V
+            fp.setColorFilter(null);
             if (theta > PI / 2) flap(c, left, top, theta);
             // the letter rising out of the opening, lying sideways
             float lift = clamp((t - T_RISE1) / (T_AWAY1 - T_RISE1));
@@ -240,23 +245,6 @@ final class EnvelopeAnim {
         rf.set(-qw / 2f, -qh / 2f, qw / 2f, qh / 2f);
         c.drawBitmap(packet, null, rf, fp);
         c.restore();
-    }
-
-    /** The envelope's shadow on the desk, left out under the V opening so the desk shows there. */
-    private void envShadow(Canvas c, float left, float top) {
-        Path sp = new Path();
-        sp.addRect(left + 8, top + 8, left + ew - 8, top + eh, Path.Direction.CW);
-        Path v = pocketOpening(ew, eh);
-        v.offset(left, top);
-        sp.op(v, Path.Op.DIFFERENCE);
-        shp.setColor(0x00000000);
-        shp.setShadowLayer(36, 0, 22, 0x96000000);
-        c.save();
-        c.clipOutPath(v);
-        shp.setColor(0xFF1A1513);
-        c.drawPath(sp, shp);
-        c.restore();
-        shp.clearShadowLayer();
     }
 
     private void shadow(Canvas c, float x, float y, float w, float h, float k) {
@@ -720,6 +708,30 @@ final class EnvelopeAnim {
         v.lineTo(w + 2, -2);
         v.close();
         return v;
+    }
+
+    /**
+     * The inside of the envelope (the other panel, seen from within): the same light paper,
+     * with only a soft shadow just under the edge of the opening.
+     */
+    private Bitmap makeEnvInside(Bitmap grain) {
+        int w = Math.round(ew), h = Math.round(eh);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(0xFFF2ECE2);
+        Path v = pocketOpening(w, h);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(10);
+        p.setColor(0x1C000000);
+        p.setMaskFilter(new android.graphics.BlurMaskFilter(12, android.graphics.BlurMaskFilter.Blur.NORMAL));
+        c.save();
+        c.clipPath(v);
+        c.translate(0, 6);
+        c.drawPath(v, p);
+        c.restore();
+        c.drawRect(0, 0, w, h, grainPaint(grain));
+        return b;
     }
 
     private Bitmap makeFlap(Bitmap grain, boolean inside) {
