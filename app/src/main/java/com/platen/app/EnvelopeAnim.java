@@ -194,6 +194,14 @@ final class EnvelopeAnim {
             return;
         }
 
+        if (t >= T_MID1) { // fully open: one whole sheet, no seam where the halves met
+            float x0 = cx - sw / 2f, top0 = cy - sh / 2f;
+            shadow(c, x0, top0, sw, sh, 1f);
+            rf.set(x0, top0, x0 + sw, top0 + sh);
+            c.drawBitmap(sheet, null, rf, fp);
+            return;
+        }
+
         // unfold the middle fold: the bottom half swings down, revealing the letter
         float psi = PI * (1 - easeInOut(clamp((t - T_MID0) / (T_MID1 - T_MID0))));
         float cos = (float) Math.cos(psi), sin = (float) Math.sin(psi);
