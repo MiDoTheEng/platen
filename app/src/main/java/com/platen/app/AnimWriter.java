@@ -236,51 +236,121 @@ final class AnimWriter {
 
     // ================================================================== GIF
 
-    private static final int GW = 432, GH = 768;
+    private static final int GW = 720, GH = 1280;
     private static final int[] BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
-    /** Writes a looping GIF (432x768, ~14 fps), holding the opened letter at the end. */
+    /**
+     * Writes a looping GIF (720x1280, ~12 fps). The moving frames share one palette and store
+     * only the part that changed since the frame before; the open letter at the end gets its own
+     * palette, without dithering, so the writing is crisp.
+     */
     static void writeGif(EnvelopeAnim anim, File out) throws IOException {
         Bitmap frame = Bitmap.createBitmap(GW, GH, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(frame);
         c.scale(GW / (float) EnvelopeAnim.W, GH / (float) EnvelopeAnim.H);
         int[] px = new int[GW * GH];
 
-        // one shared palette, built from a few telling moments of the animation
         int[] hist = new int[32768];
-        for (float t : new float[]{1.1f, 2.9f, 4.0f, anim.holdStart(), anim.duration}) {
-            anim.draw(c, Math.min(anim.duration, t));
+        for (float t : new float[]{1.1f, 2.9f, 4.0f, 5.9f, 6.9f, anim.holdStart()}) {
+            anim.draw(c, Math.max(0, Math.min(anim.duration, t)));
             frame.getPixels(px, 0, GW, 0, 0, GW, GH);
-            for (int v : px) hist[((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F)]++;
+            for (int v : px) hist[rgb15(v)]++;
         }
         int[] pal = medianCut(hist, 256);
         byte[] lut = buildLut(pal);
 
         try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16)) {
             writeHeader(os, pal);
-            byte[] idx = new byte[GW * GH];
-            float step = 0.07f;
+            byte[] idx = new byte[GW * GH], prev = new byte[GW * GH];
+            boolean first = true;
+            Pending pend = null;
+            float step = 0.08f;
             float hold = anim.holdStart();
-            for (float t = 0; t < hold; t += step) { // includes the slow pan down a long page
+            for (float t = 0; t < hold; t += step) {
                 anim.draw(c, t);
-                index(frame, px, idx, lut);
-                writeFrame(os, idx, 7);
+                index(frame, px, idx, lut, true);
+                int[] box = first ? new int[]{0, 0, GW, GH} : diffBox(idx, prev);
+                if (box == null) { // nothing moved: just show the last frame longer
+                    if (pend != null) pend.delay += 8;
+                } else {
+                    if (pend != null) pend.write(os);
+                    pend = new Pending(crop(idx, box), box, 8, null);
+                }
+                byte[] tmp = prev;
+                prev = idx;
+                idx = tmp;
+                first = false;
             }
+            if (pend != null) pend.write(os);
+
+            // the open letter: its own palette, no dither, held before the loop starts again
             anim.draw(c, anim.duration);
-            index(frame, px, idx, lut);
-            writeFrame(os, idx, 260); // hold the open letter before looping
+            frame.getPixels(px, 0, GW, 0, 0, GW, GH);
+            int[] h2 = new int[32768];
+            for (int v : px) h2[rgb15(v)]++;
+            int[] pal2 = medianCut(h2, 256);
+            byte[] lut2 = buildLut(pal2);
+            index(frame, px, idx, lut2, false);
+            new Pending(idx, new int[]{0, 0, GW, GH}, 300, pal2).write(os);
             os.write(0x3B);
         } finally {
             frame.recycle();
         }
     }
 
-    private static void index(Bitmap frame, int[] px, byte[] idx, byte[] lut) {
+    private static int rgb15(int v) {
+        return ((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F);
+    }
+
+    /** A frame waiting to be written, so a following identical frame can just lengthen its delay. */
+    private static final class Pending {
+        final byte[] data;
+        final int[] box;
+        final int[] pal;
+        int delay;
+
+        Pending(byte[] data, int[] box, int delay, int[] pal) {
+            this.data = data;
+            this.box = box;
+            this.delay = delay;
+            this.pal = pal;
+        }
+
+        void write(OutputStream os) throws IOException {
+            writeFrame(os, data, box[0], box[1], box[2], box[3], delay, pal);
+        }
+    }
+
+    /** The smallest rectangle {x, y, w, h} holding every pixel that changed, or null. */
+    private static int[] diffBox(byte[] a, byte[] b) {
+        int minX = GW, minY = GH, maxX = -1, maxY = -1;
+        for (int y = 0, i = 0; y < GH; y++) {
+            for (int x = 0; x < GW; x++, i++) {
+                if (a[i] != b[i]) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    maxY = y;
+                }
+            }
+        }
+        if (maxX < 0) return null;
+        return new int[]{minX, minY, maxX - minX + 1, maxY - minY + 1};
+    }
+
+    private static byte[] crop(byte[] idx, int[] box) {
+        int x0 = box[0], y0 = box[1], w = box[2], h = box[3];
+        byte[] out = new byte[w * h];
+        for (int y = 0; y < h; y++) System.arraycopy(idx, (y0 + y) * GW + x0, out, y * w, w);
+        return out;
+    }
+
+    private static void index(Bitmap frame, int[] px, byte[] idx, byte[] lut, boolean dither) {
         frame.getPixels(px, 0, GW, 0, 0, GW, GH);
         for (int y = 0, i = 0; y < GH; y++) {
             for (int x = 0; x < GW; x++, i++) {
                 int v = px[i];
-                int off = (BAYER[((y & 3) << 2) | (x & 3)] >> 1) - 4; // -4..3, softens banding
+                int off = dither ? (BAYER[((y & 3) << 2) | (x & 3)] >> 2) - 2 : 0; // -2..1, just enough for the desk
                 int r = clamp8(((v >> 16) & 255) + off);
                 int g = clamp8(((v >> 8) & 255) + off);
                 int b = clamp8((v & 255) + off);
@@ -401,17 +471,27 @@ final class AnimWriter {
         os.write(new byte[]{0x21, (byte) 0xFF, 0x0B, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0', 0x03, 0x01, 0x00, 0x00, 0x00});
     }
 
-    private static void writeFrame(OutputStream os, byte[] idx, int delayCs) throws IOException {
-        os.write(new byte[]{0x21, (byte) 0xF9, 0x04, 0x04});
+    private static void writeFrame(OutputStream os, byte[] idx, int x, int y, int w, int h, int delayCs,
+                                   int[] localPal) throws IOException {
+        os.write(new byte[]{0x21, (byte) 0xF9, 0x04, 0x04}); // keep the previous frame under this one
         short16(os, delayCs);
         os.write(0);
         os.write(0);
         os.write(0x2C);
-        short16(os, 0);
-        short16(os, 0);
-        short16(os, GW);
-        short16(os, GH);
-        os.write(0);
+        short16(os, x);
+        short16(os, y);
+        short16(os, w);
+        short16(os, h);
+        if (localPal == null) {
+            os.write(0);
+        } else {
+            os.write(0x87); // its own 256-colour table
+            for (int c : localPal) {
+                os.write((c >> 16) & 255);
+                os.write((c >> 8) & 255);
+                os.write(c & 255);
+            }
+        }
         lzw(os, idx);
     }
 
