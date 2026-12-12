@@ -290,12 +290,11 @@ public class TypewriterView extends View {
         }
         for (int L = 0; L < lines; L++) {
             if (maxX[L] < minX[L]) continue; // an empty line
+            // the line's band: exactly one line height, so neighbouring lines never overlap
             float b = base0 + L * lineH;
-            float l = marginX + minX[L] - 5 * dp, r = marginX + maxX[L] + 5 * dp;
-            float t = b - fontPx * 1.15f, bt = b + fontPx * 0.5f;
-            out.add(new android.graphics.Rect(
-                    Math.max(0, Math.round(l * scale)), Math.max(0, Math.round(t * scale)),
-                    Math.min(outW, Math.round(r * scale)), Math.min(bmpH, Math.round(bt * scale))));
+            float t = b - lineH * 0.7f, bt = b + lineH * 0.3f;
+            out.add(new android.graphics.Rect(0, Math.max(0, Math.round(t * scale)),
+                    outW, Math.min(bmpH, Math.round(bt * scale))));
         }
         return out;
     }

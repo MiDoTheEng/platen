@@ -410,7 +410,7 @@ final class EnvelopeAnim {
         Canvas c = new Canvas(b);
         c.drawColor(paper);
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        java.util.List<Rect> lines = lineRects != null && !lineRects.isEmpty() ? lineRects : inkLines(page, paper);
+        java.util.List<Rect> lines = lineRects != null && !lineRects.isEmpty() ? trimToInk(page, paper, lineRects) : inkLines(page, paper);
         if (lines == null || lines.isEmpty()) { // nothing typed: the page as it is
             float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
             float dw = page.getWidth() * s, dh = page.getHeight() * s;
@@ -435,6 +435,40 @@ final class EnvelopeAnim {
         }
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
+    }
+
+    /**
+     * Narrows each line band to the letters actually drawn in it: the first and last columns
+     * holding real ink (clearly darker than the paper, in at least two pixels of the column),
+     * so spaces and paper grain never shift a line.
+     */
+    private static java.util.List<Rect> trimToInk(Bitmap page, int paper, java.util.List<Rect> bands) {
+        int w = page.getWidth(), h = page.getHeight();
+        int l0 = (Color.red(paper) * 3 + Color.green(paper) * 6 + Color.blue(paper)) / 10;
+        java.util.List<Rect> out = new java.util.ArrayList<>();
+        int[] row = new int[w];
+        for (Rect band : bands) {
+            int top = Math.max(0, band.top), bot = Math.min(h, band.bottom);
+            if (bot <= top) continue;
+            int[] count = new int[w];
+            for (int y = top; y < bot; y++) {
+                page.getPixels(row, 0, w, 0, y, w, 1);
+                for (int x = 0; x < w; x++) {
+                    int v = row[x];
+                    int l = (Color.red(v) * 3 + Color.green(v) * 6 + Color.blue(v)) / 10;
+                    if (l < l0 - 90) count[x]++;
+                }
+            }
+            int x0 = -1, x1 = -1;
+            for (int x = 0; x < w; x++) if (count[x] >= 2) {
+                if (x0 < 0) x0 = x;
+                x1 = x;
+            }
+            if (x0 < 0) continue; // nothing written on this line
+            int pad = 4;
+            out.add(new Rect(Math.max(0, x0 - pad), top, Math.min(w, x1 + pad + 1), bot));
+        }
+        return out;
     }
 
     /** Bands of rows that hold ink (anything clearly darker than the paper), each with its own width. */
