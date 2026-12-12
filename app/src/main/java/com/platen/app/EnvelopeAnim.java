@@ -47,6 +47,8 @@ final class EnvelopeAnim {
     private final boolean lamp;
     private final int side;
     private final java.util.List<Rect> lineRects; // each typed line in the page bitmap
+    private final Bitmap photo;      // an optional picture on the letter
+    private final float[] photoPos;  // its left, top, width as fractions of the sheet
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
 
@@ -59,8 +61,11 @@ final class EnvelopeAnim {
     private final LightingColorFilter envDim;
 
     /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
-    EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro) {
+    EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro,
+                 Bitmap photo, float[] photoPos) {
         this.lamp = lamp;
+        this.photo = photo;
+        this.photoPos = photoPos;
         this.lineRects = lines;
         this.side = side;
         t0 = shortIntro ? T_FLIP1 - 0.5f : 0;
@@ -399,34 +404,14 @@ final class EnvelopeAnim {
         return noise(x, y) * 0.55f + noise(x * 2.1f, y * 2.1f) * 0.3f + noise(x * 4.3f, y * 4.3f) * 0.15f;
     }
 
-    /**
-     * The A4 sheet with the writing on it, starting at the top. Each line of writing is found in
-     * the page (rows that hold ink) and lined up on its own: left, centre or right. The writing
-     * shrinks only if its widest line or its height would not fit.
-     */
+    /** The A4 sheet: writing, the picture (if any), lamp light, paper grain. */
     private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain) {
         int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.drawColor(paper);
-        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        java.util.List<Rect> lines = lineRects != null && !lineRects.isEmpty() ? trimToInk(page, paper, lineRects) : inkLines(page, paper);
-        if (lines == null || lines.isEmpty()) { // nothing typed: the page as it is
-            float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
-            float dw = page.getWidth() * s, dh = page.getHeight() * s;
-            c.drawBitmap(page, null, new RectF((w - dw) / 2f, 0, (w + dw) / 2f, dh), p);
-        } else {
-            int top = lines.get(0).top, bottom = lines.get(lines.size() - 1).bottom, widest = 0;
-            for (Rect r : lines) widest = Math.max(widest, r.width());
-            float mx = w * 0.08f, my = h * 0.07f;
-            float s = Math.min(1f, Math.min((w - 2 * mx) / widest, (h - 2 * my) / (float) (bottom - top)));
-            for (Rect r : lines) {
-                float dw = r.width() * s, dh = r.height() * s;
-                float x = side == 0 ? mx : side == 2 ? w - mx - dw : (w - dw) / 2f;
-                float y = my + (r.top - top) * s;
-                c.drawBitmap(page, r, new RectF(x, y, x + dw, y + dh), p);
-            }
-        }
+        drawWriting(c, page, lineRects, side, w, h, paper);
+        if (photo != null && photoPos != null) drawPhoto(c, photo, photoPos, w, h);
         if (lamp) { // lamp mode: warm light falling on the sheet, dimmer toward the edges
             Paint lp = new Paint(Paint.ANTI_ALIAS_FLAG);
             lp.setShader(new RadialGradient(w * 0.5f, h * 0.28f, h * 0.8f,
@@ -437,12 +422,61 @@ final class EnvelopeAnim {
         return b;
     }
 
+    /** The plain A4 sheet with just the writing, as a preview for placing a picture. */
+    static Bitmap sheetPreview(Bitmap page, java.util.List<Rect> lineRects, int side) {
+        int w = Math.round(W * 0.9f), h = Math.round(w * 1.4142f);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        int paper = page.getPixel(2, page.getHeight() - 3);
+        c.drawColor(paper);
+        drawWriting(c, page, lineRects, side, w, h, paper);
+        return b;
+    }
+
+    /**
+     * The writing, starting at the top. Each line's band comes from the layout; its width from the
+     * letters actually drawn in it; then it is lined up left, centre or right. It shrinks only if
+     * its widest line or its height would not fit.
+     */
+    static void drawWriting(Canvas c, Bitmap page, java.util.List<Rect> lineRects, int side, int w, int h, int paper) {
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        java.util.List<Rect> lines = lineRects != null && !lineRects.isEmpty() ? trimToInk(page, paper, lineRects) : inkLines(page, paper);
+        if (lines == null || lines.isEmpty()) return; // nothing typed
+        int top = lines.get(0).top, bottom = lines.get(lines.size() - 1).bottom, widest = 0;
+        for (Rect r : lines) widest = Math.max(widest, r.width());
+        float mx = w * 0.08f, my = h * 0.07f;
+        float s = Math.min(1f, Math.min((w - 2 * mx) / widest, (h - 2 * my) / (float) (bottom - top)));
+        for (Rect r : lines) {
+            float dw = r.width() * s, dh = r.height() * s;
+            float x = side == 0 ? mx : side == 2 ? w - mx - dw : (w - dw) / 2f;
+            float y = my + (r.top - top) * s;
+            c.drawBitmap(page, r, new RectF(x, y, x + dw, y + dh), p);
+        }
+    }
+
+    /**
+     * A picture stuck on the letter: pos = {left, top, width} as fractions of the sheet. Drawn as a
+     * print with a thin white border and a soft shadow.
+     */
+    static void drawPhoto(Canvas c, Bitmap photo, float[] pos, float w, float h) {
+        float pw = pos[2] * w;
+        float ph = pw * photo.getHeight() / (float) photo.getWidth();
+        float x = pos[0] * w, y = pos[1] * h;
+        float border = Math.max(2, pw * 0.035f);
+        Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        sp.setColor(0xFFFFFFFF);
+        sp.setShadowLayer(Math.max(3, pw * 0.03f), 0, Math.max(2, pw * 0.015f), 0x55000000);
+        c.drawRect(x - border, y - border, x + pw + border, y + ph + border, sp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        c.drawBitmap(photo, null, new RectF(x, y, x + pw, y + ph), p);
+    }
+
     /**
      * Narrows each line band to the letters actually drawn in it: the first and last columns
      * holding real ink (clearly darker than the paper, in at least two pixels of the column),
      * so spaces and paper grain never shift a line.
      */
-    private static java.util.List<Rect> trimToInk(Bitmap page, int paper, java.util.List<Rect> bands) {
+    static java.util.List<Rect> trimToInk(Bitmap page, int paper, java.util.List<Rect> bands) {
         int w = page.getWidth(), h = page.getHeight();
         int l0 = (Color.red(paper) * 3 + Color.green(paper) * 6 + Color.blue(paper)) / 10;
         java.util.List<Rect> out = new java.util.ArrayList<>();

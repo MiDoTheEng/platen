@@ -117,8 +117,13 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != PICK_FONT || res != RESULT_OK || data == null || data.getData() == null) return;
-        importFont(data.getData());
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        if (req == PICK_FONT) importFont(data.getData());
+        else if (req == PICK_PHOTO) {
+            Bitmap photo = loadPhoto(data.getData());
+            if (photo == null) Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show();
+            else placePhoto(photo);
+        }
     }
 
     /** Copies a .ttf / .otf (or the first one inside a .zip, as font sites hand them out) into the app. */
@@ -337,18 +342,100 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .setTitle("Line up the writing")
                 .setView(box)
                 .setNegativeButton("Cancel", null)
+                .setNeutralButton("Add a picture…", (d, w) -> {
+                    android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
+                    int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
+                    prefs.edit().putInt("envSide", side).putBoolean("envShort", skip.isChecked()).apply();
+                    pendVideo = video;
+                    pendSave = save;
+                    pendSide = side;
+                    pendShort = skip.isChecked();
+                    pickPhoto();
+                })
                 .setPositiveButton("Seal it", (d, w) -> {
                     android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
                     int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
                     boolean shortIntro = skip.isChecked();
                     prefs.edit().putInt("envSide", side).putBoolean("envShort", shortIntro).apply();
-                    makeEnvelope(video, save, side, shortIntro);
+                    makeEnvelope(video, save, side, shortIntro, null, null);
                 })
                 .show();
     }
 
+    // ---------------------------------------------------------------- a picture on the letter
+
+    private static final int PICK_PHOTO = 43;
+    private boolean pendVideo, pendSave, pendShort;
+    private int pendSide = 1;
+
+    private void pickPhoto() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(i, "Choose a picture"), PICK_PHOTO);
+        } catch (Exception e) {
+            Toast.makeText(this, "No gallery app found", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Loads the picture upright (camera rotation applied), no bigger than 1400 px on its long side. */
+    private Bitmap loadPhoto(Uri u) {
+        try {
+            Bitmap b;
+            if (Build.VERSION.SDK_INT >= 28) {
+                android.graphics.ImageDecoder.Source src = android.graphics.ImageDecoder.createSource(getContentResolver(), u);
+                b = android.graphics.ImageDecoder.decodeBitmap(src, (dec, info, s2) -> {
+                    dec.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    float k = Math.min(1f, 1400f / Math.max(w, h));
+                    dec.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+                });
+            } else {
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+                    android.graphics.BitmapFactory.decodeStream(in, null, o);
+                }
+                int sample = 1;
+                while (Math.max(o.outWidth, o.outHeight) / sample > 2800) sample *= 2;
+                o = new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = sample;
+                try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+                    b = android.graphics.BitmapFactory.decodeStream(in, null, o);
+                }
+            }
+            if (b != null && b.getConfig() != Bitmap.Config.ARGB_8888) {
+                Bitmap c = b.copy(Bitmap.Config.ARGB_8888, false);
+                b.recycle();
+                b = c;
+            }
+            return b;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** A preview of the letter: drag the picture where it should go, pinch to size it. */
+    private void placePhoto(Bitmap photo) {
+        if (editor == null) return;
+        int pageW = Math.round(EnvelopeAnim.W * 0.9f);
+        Bitmap page = editor.renderPage(pageW, false);
+        Bitmap preview = EnvelopeAnim.sheetPreview(page, editor.lineBoxes(pageW), pendSide);
+        page.recycle();
+        final LetterLayoutView v = new LetterLayoutView(this, preview, photo, null);
+        new AlertDialog.Builder(this)
+                .setTitle("Place the picture")
+                .setView(v)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Other picture", (d, w) -> pickPhoto())
+                .setPositiveButton("Seal it", (d, w) ->
+                        makeEnvelope(pendVideo, pendSave, pendSide, pendShort, photo, v.position()))
+                .show();
+    }
+
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro) {
+    private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro, Bitmap photo, float[] photoPos) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final int pageW = Math.round(EnvelopeAnim.W * 0.9f);
@@ -367,7 +454,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro, photo, photoPos);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;
