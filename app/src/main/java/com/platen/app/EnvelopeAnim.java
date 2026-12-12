@@ -46,6 +46,7 @@ final class EnvelopeAnim {
     private final float ecx = W / 2f, ecy = H * 0.52f;
     private final boolean lamp;
     private final int side;
+    private final java.util.List<Rect> lineRects; // each typed line in the page bitmap
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
 
@@ -58,8 +59,9 @@ final class EnvelopeAnim {
     private final LightingColorFilter envDim;
 
     /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
-    EnvelopeAnim(Bitmap page, boolean lamp, int side, boolean shortIntro) {
+    EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro) {
         this.lamp = lamp;
+        this.lineRects = lines;
         this.side = side;
         t0 = shortIntro ? T_FLIP1 - 0.5f : 0;
         duration = T_MID1 + T_HOLD - t0;
@@ -408,7 +410,7 @@ final class EnvelopeAnim {
         Canvas c = new Canvas(b);
         c.drawColor(paper);
         Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        java.util.List<Rect> lines = inkLines(page, paper);
+        java.util.List<Rect> lines = lineRects != null && !lineRects.isEmpty() ? lineRects : inkLines(page, paper);
         if (lines == null || lines.isEmpty()) { // nothing typed: the page as it is
             float s = Math.min(w / (float) page.getWidth(), h / (float) page.getHeight());
             float dw = page.getWidth() * s, dh = page.getHeight() * s;

@@ -263,6 +263,43 @@ public class TypewriterView extends View {
         return renderPage(outW, true);
     }
 
+    /**
+     * Where each typed line sits in {@link #renderPage(int, boolean)} at the same width:
+     * one rectangle per line that has writing, from the layout itself (not guessed from pixels).
+     */
+    java.util.List<android.graphics.Rect> lineBoxes(int outW) {
+        java.util.List<android.graphics.Rect> out = new java.util.ArrayList<>();
+        float scale = outW / paperW;
+        float top = 44 * dp, bottom = 52 * dp;
+        float contentH = top + Math.max(1, cursorLine + 1) * lineH + bottom;
+        int bmpH = (int) Math.ceil(contentH * scale);
+        float base0 = top + fontPx * 0.8f;
+        int lines = cursorLine + 1;
+        float[] minX = new float[lines], maxX = new float[lines];
+        java.util.Arrays.fill(minX, Float.MAX_VALUE);
+        java.util.Arrays.fill(maxX, -Float.MAX_VALUE);
+        int n = text.length();
+        for (int i = 0; i < n && i < lineOf.length; i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n' || ch == ' ' || Character.isLowSurrogate(ch)) continue;
+            int L = lineOf[i];
+            if (L < 0 || L >= lines) continue;
+            float w = wOf[i] > 0 ? wOf[i] : charW;
+            minX[L] = Math.min(minX[L], xOf[i]);
+            maxX[L] = Math.max(maxX[L], xOf[i] + w);
+        }
+        for (int L = 0; L < lines; L++) {
+            if (maxX[L] < minX[L]) continue; // an empty line
+            float b = base0 + L * lineH;
+            float l = marginX + minX[L] - 5 * dp, r = marginX + maxX[L] + 5 * dp;
+            float t = b - fontPx * 1.15f, bt = b + fontPx * 0.5f;
+            out.add(new android.graphics.Rect(
+                    Math.max(0, Math.round(l * scale)), Math.max(0, Math.round(t * scale)),
+                    Math.min(outW, Math.round(r * scale)), Math.min(bmpH, Math.round(bt * scale))));
+        }
+        return out;
+    }
+
     /** withLamp false gives the plain typed page (no lamp light, bar or carriage), e.g. for the envelope letter. */
     Bitmap renderPage(int outW, boolean withLamp) {
         float top = 44 * dp, bottom = 52 * dp;
