@@ -69,6 +69,9 @@ public class TypewriterView extends View {
 
         void onShare();
 
+        /** The envelope button: straight to the letter-in-an-envelope choices. */
+        void onEnvelope();
+
         /** The English font was switched; rebuild the typefaces. */
         void onFontsChanged();
 
@@ -176,7 +179,7 @@ public class TypewriterView extends View {
     private final Matrix grainMatrix = new Matrix();
     private final RectF r = new RectF();
     private final Path path = new Path();
-    private final RectF backHit = new RectF(), shareHit = new RectF();
+    private final RectF backHit = new RectF(), shareHit = new RectF(), envHit = new RectF();
     private final RectF[] toolHits = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF(),
             new RectF(), new RectF(), new RectF()};
     private final NumberFormat nf = NumberFormat.getIntegerInstance();
@@ -995,6 +998,7 @@ public class TypewriterView extends View {
         c.drawRect(0, topH, w, topH + 30 * dp, fill);
         fill.setShader(null);
         drawTopBar(c, w, topH);
+        drawEnvelopeButton(c, w, topH);
 
         // --- tool pill
         drawTools(c, w, toolTop);
@@ -1175,6 +1179,28 @@ public class TypewriterView extends View {
         label.setTextAlign(Paint.Align.RIGHT);
         label.setColor(text.length() >= LIMIT ? 0xFFFF8A7A : 0xFFA59DA1);
         c.drawText(nf.format(text.length()) + " / " + nf.format(LIMIT), w - 52 * dp, cy + 4 * dp, label);
+    }
+
+    /** A small envelope under the share button, on a dark round backing so it shows over the paper too. */
+    private void drawEnvelopeButton(Canvas c, int w, float topH) {
+        float cx = w - 26 * dp, cy = topH + 40 * dp;
+        fill.setShader(null);
+        fill.setColor(0xCC0F0E11);
+        c.drawCircle(cx, cy, 20 * dp, fill);
+        float ew = 11 * dp, eh = 7.5f * dp;
+        r.set(cx - ew, cy - eh, cx + ew, cy + eh);
+        stroke.setShader(null);
+        stroke.setColor(0xFFCFC6CA);
+        stroke.setStrokeWidth(1.8f * dp);
+        c.drawRoundRect(r, 1.5f * dp, 1.5f * dp, stroke);
+        path.reset(); // the flap
+        path.moveTo(cx - ew + 1 * dp, cy - eh + 1 * dp);
+        path.lineTo(cx, cy + 1.5f * dp);
+        path.lineTo(cx + ew - 1 * dp, cy - eh + 1 * dp);
+        c.drawPath(path, stroke);
+        fill.setColor(0xFFD7322E); // a hint of the airmail stripes
+        c.drawCircle(cx, cy + 1.5f * dp, 1.8f * dp, fill);
+        envHit.set(cx - 26 * dp, cy - 26 * dp, cx + 26 * dp, cy + 26 * dp);
     }
 
     private void drawTools(Canvas c, int w, float toolTop) {
@@ -1361,6 +1387,11 @@ public class TypewriterView extends View {
             host.onShare();
             return;
         }
+        if (envHit.contains(x, y)) {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            host.onEnvelope();
+            return;
+        }
         for (int i = 1; i <= 6; i++) {
             if (toolHits[i].contains(x, y)) {
                 tool(i - 1);
@@ -1373,7 +1404,7 @@ public class TypewriterView extends View {
     }
 
     private boolean onPaper(float x, float y) {
-        return y > backHit.bottom && y < toolHits[1].top - 6 * dp;
+        return y > backHit.bottom && y < toolHits[1].top - 6 * dp && !envHit.contains(x, y);
     }
 
     private void placeCaretAt(float x, float y) {

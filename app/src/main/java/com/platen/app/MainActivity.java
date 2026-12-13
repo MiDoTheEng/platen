@@ -281,6 +281,15 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     }
 
     @Override
+    public void onEnvelope() {
+        if (editor == null || current == null || current.text.trim().isEmpty()) {
+            Toast.makeText(this, "Type something first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pickEnvelope();
+    }
+
+    @Override
     public void onShare() {
         if (editor == null || current == null || current.text.trim().isEmpty()) {
             Toast.makeText(this, "Type something first", Toast.LENGTH_SHORT).show();
