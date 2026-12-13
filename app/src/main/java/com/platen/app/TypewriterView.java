@@ -1181,26 +1181,78 @@ public class TypewriterView extends View {
         c.drawText(nf.format(text.length()) + " / " + nf.format(LIMIT), w - 52 * dp, cy + 4 * dp, label);
     }
 
-    /** A small envelope under the share button, on a dark round backing so it shows over the paper too. */
+    private Bitmap envIcon;
+
+    /** A small copy of the airmail envelope used for sharing, under the share button. */
     private void drawEnvelopeButton(Canvas c, int w, float topH) {
+        if (envIcon == null) envIcon = makeEnvIcon();
         float cx = w - 26 * dp, cy = topH + 40 * dp;
-        fill.setShader(null);
-        fill.setColor(0xCC0F0E11);
-        c.drawCircle(cx, cy, 20 * dp, fill);
-        float ew = 11 * dp, eh = 7.5f * dp;
-        r.set(cx - ew, cy - eh, cx + ew, cy + eh);
-        stroke.setShader(null);
-        stroke.setColor(0xFFCFC6CA);
-        stroke.setStrokeWidth(1.8f * dp);
-        c.drawRoundRect(r, 1.5f * dp, 1.5f * dp, stroke);
-        path.reset(); // the flap
-        path.moveTo(cx - ew + 1 * dp, cy - eh + 1 * dp);
-        path.lineTo(cx, cy + 1.5f * dp);
-        path.lineTo(cx + ew - 1 * dp, cy - eh + 1 * dp);
-        c.drawPath(path, stroke);
-        fill.setColor(0xFFD7322E); // a hint of the airmail stripes
-        c.drawCircle(cx, cy + 1.5f * dp, 1.8f * dp, fill);
-        envHit.set(cx - 26 * dp, cy - 26 * dp, cx + 26 * dp, cy + 26 * dp);
+        float iw = envIcon.getWidth(), ih = envIcon.getHeight();
+        c.drawBitmap(envIcon, cx - iw / 2f, cy - ih / 2f, null);
+        envHit.set(cx - 28 * dp, cy - 26 * dp, cx + 28 * dp, cy + 26 * dp);
+    }
+
+    private Bitmap makeEnvIcon() {
+        float ew = 34 * dp, eh = 23 * dp, pad = 5 * dp;
+        Bitmap b = Bitmap.createBitmap(Math.round(ew + 2 * pad), Math.round(eh + 2 * pad), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.translate(pad, pad - 1 * dp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        RectF body = new RectF(0, 0, ew, eh);
+        float rad = 1.6f * dp;
+        p.setColor(0xFFF8F4EC); // the paper, with a soft shadow under it
+        p.setShadowLayer(2.5f * dp, 0, 1.2f * dp, 0x66000000);
+        c.drawRoundRect(body, rad, rad, p);
+        p.clearShadowLayer();
+        // red / white / blue diagonal stripes round the edge
+        float bw = 2.8f * dp;
+        Path border = new Path();
+        border.addRoundRect(body, rad, rad, Path.Direction.CW);
+        Path inner = new Path();
+        inner.addRect(bw, bw, ew - bw, eh - bw, Path.Direction.CW);
+        border.op(inner, Path.Op.DIFFERENCE);
+        c.save();
+        c.clipPath(border);
+        c.rotate(-45, ew / 2f, eh / 2f);
+        float band = 2.6f * dp, period = band * 4, span = ew + eh;
+        for (float x = -span; x < span * 2; x += period) {
+            p.setColor(0xFFD7322E);
+            c.drawRect(x, -span, x + band, span * 2, p);
+            p.setColor(0xFF1E4C9E);
+            c.drawRect(x + band * 2, -span, x + band * 3, span * 2, p);
+        }
+        c.restore();
+        // the stamp, top right
+        float sw = 6.5f * dp, sh = 7.5f * dp, sx = ew - bw - 1.6f * dp - sw, sy = bw + 1.6f * dp;
+        p.setColor(0xFFFFFFFF);
+        c.drawRect(sx - 0.7f * dp, sy - 0.7f * dp, sx + sw + 0.7f * dp, sy + sh + 0.7f * dp, p);
+        p.setColor(0xFF2366B8);
+        c.drawRect(sx, sy, sx + sw, sy + sh, p);
+        p.setColor(0xFFFFFFFF);
+        c.drawCircle(sx + sw / 2f, sy + sh / 2f + 0.5f * dp, 1.2f * dp, p);
+        // the postmark: a red ring with wavy lines
+        Paint pm = new Paint(Paint.ANTI_ALIAS_FLAG);
+        pm.setStyle(Paint.Style.STROKE);
+        pm.setColor(0xC0C8323A);
+        pm.setStrokeWidth(0.8f * dp);
+        float pcx = sx - 0.8f * dp, pcy = sy + sh * 0.65f;
+        c.drawCircle(pcx, pcy, 3.4f * dp, pm);
+        for (int i = 0; i < 2; i++) {
+            Path wv = new Path();
+            float y = pcy - 1.2f * dp + i * 2.4f * dp;
+            wv.moveTo(pcx - 13 * dp, y);
+            for (float x = pcx - 13 * dp; x <= pcx - 3.6f * dp; x += 0.8f * dp)
+                wv.lineTo(x, y + (float) Math.sin(x / (1.3f * dp)) * 0.6f * dp);
+            c.drawPath(wv, pm);
+        }
+        // faint address lines
+        p.setColor(0x26000000);
+        p.setStrokeWidth(0.8f * dp);
+        for (int i = 0; i < 2; i++) {
+            float y = eh * 0.62f + i * 3.2f * dp;
+            c.drawLine(ew * 0.30f, y, ew * 0.78f, y, p);
+        }
+        return b;
     }
 
     private void drawTools(Canvas c, int w, float toolTop) {
