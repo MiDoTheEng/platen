@@ -282,6 +282,39 @@ final class AnimWriter {
                 first = false;
             }
             if (pend != null) pend.write(os);
+            pend = null;
+
+            if (anim.hasMovingPicture()) {
+                // the open letter with a GIF playing on it: crisp palette, only the GIF's area changes
+                anim.draw(c, hold);
+                frame.getPixels(px, 0, GW, 0, 0, GW, GH);
+                int[] hh = new int[32768];
+                for (int v : px) hh[rgb15(v)]++;
+                int[] palH = medianCut(hh, 256);
+                byte[] lutH = buildLut(palH);
+                boolean firstH = true;
+                for (float t = hold; t < anim.duration; t += step) {
+                    anim.draw(c, t);
+                    index(frame, px, idx, lutH, false);
+                    int[] box = firstH ? new int[]{0, 0, GW, GH} : diffBox(idx, prev);
+                    if (box == null) {
+                        if (pend != null) pend.delay += 8;
+                    } else {
+                        if (pend != null) pend.write(os);
+                        pend = new Pending(crop(idx, box), box, 8, palH);
+                    }
+                    byte[] tmp = prev;
+                    prev = idx;
+                    idx = tmp;
+                    firstH = false;
+                }
+                if (pend != null) {
+                    pend.delay += 120; // a pause on the open letter before the loop starts again
+                    pend.write(os);
+                }
+                os.write(0x3B);
+                return;
+            }
 
             // the open letter: its own palette, no dither, held before the loop starts again
             anim.draw(c, anim.duration);

@@ -49,6 +49,13 @@ final class EnvelopeAnim {
     private final java.util.List<Rect> lineRects; // each typed line in the page bitmap
     private final Bitmap photo;      // an optional picture on the letter
     private final float[] photoPos;  // its left, top, width as fractions of the sheet
+    private final android.graphics.Movie gif; // when the picture is an animated GIF
+    private final Paint gifPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    /** True when an animated GIF plays on the open letter (so its last seconds keep changing). */
+    boolean hasMovingPicture() {
+        return gif != null;
+    }
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
 
@@ -62,14 +69,17 @@ final class EnvelopeAnim {
 
     /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
     EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro,
-                 Bitmap photo, float[] photoPos) {
+                 Bitmap photo, float[] photoPos, android.graphics.Movie gif) {
         this.lamp = lamp;
         this.photo = photo;
         this.photoPos = photoPos;
+        this.gif = gif != null && gif.duration() > 0 && photo != null && photoPos != null ? gif : null;
         this.lineRects = lines;
         this.side = side;
         t0 = shortIntro ? T_FLIP1 - 0.5f : 0;
-        duration = T_MID1 + T_HOLD - t0;
+        // with a GIF on the letter, stay on the open letter long enough to watch it loop (up to 8 s)
+        float hold = this.gif == null ? T_HOLD : Math.max(T_HOLD, Math.min(8f, this.gif.duration() / 1000f * 2f));
+        duration = T_MID1 + hold - t0;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
         qw = sw / 2f;
@@ -211,6 +221,19 @@ final class EnvelopeAnim {
             shadow(c, x0, top0, sw, sh, 1f);
             rf.set(x0, top0, x0 + sw, top0 + sh);
             c.drawBitmap(sheet, null, rf, fp);
+            if (gif != null) { // the GIF plays in its place on the open letter
+                float pw = photoPos[2] * sw, ph = pw * gif.height() / (float) Math.max(1, gif.width());
+                float gx = x0 + photoPos[0] * sw, gy = top0 + photoPos[1] * sh;
+                int ms = (int) ((t - T_MID1) * 1000) % Math.max(1, gif.duration());
+                gif.setTime(ms);
+                if (lamp) gifPaint.setColorFilter(new LightingColorFilter(0xC8B4AC, 0));
+                c.save();
+                c.clipRect(gx, gy, gx + pw, gy + ph);
+                c.translate(gx, gy);
+                c.scale(pw / Math.max(1, gif.width()), ph / Math.max(1, gif.height()));
+                gif.draw(c, 0, 0, gifPaint);
+                c.restore();
+            }
             return;
         }
 

@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
 import android.graphics.fonts.FontFamily;
@@ -120,7 +121,8 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         if (req == PICK_FONT) importFont(data.getData());
         else if (req == PICK_PHOTO) {
-            Bitmap photo = loadPhoto(data.getData());
+            pendGif = loadGif(data.getData());
+            Bitmap photo = pendGif != null ? firstFrame(pendGif) : loadPhoto(data.getData());
             if (photo == null) Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show();
             else placePhoto(photo);
         }
@@ -351,7 +353,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .setTitle("Line up the writing")
                 .setView(box)
                 .setNegativeButton("Cancel", null)
-                .setNeutralButton("Add a picture…", (d, w) -> {
+                .setNeutralButton("Add picture / GIF…", (d, w) -> {
                     android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
                     int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
                     prefs.edit().putInt("envSide", side).putBoolean("envShort", skip.isChecked()).apply();
@@ -366,7 +368,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                     int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
                     boolean shortIntro = skip.isChecked();
                     prefs.edit().putInt("envSide", side).putBoolean("envShort", shortIntro).apply();
-                    makeEnvelope(video, save, side, shortIntro, null, null);
+                    makeEnvelope(video, save, side, shortIntro, null, null, null);
                 })
                 .show();
     }
@@ -374,6 +376,37 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     // ---------------------------------------------------------------- a picture on the letter
 
     private static final int PICK_PHOTO = 43;
+    @SuppressWarnings("deprecation")
+    private android.graphics.Movie pendGif;
+
+    /** An animated GIF (more than one frame), or null for anything else. */
+    @SuppressWarnings("deprecation")
+    private android.graphics.Movie loadGif(Uri u) {
+        try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            int r;
+            while ((r = in.read(b)) > 0) {
+                buf.write(b, 0, r);
+                if (buf.size() > 25_000_000) return null; // too big to play smoothly
+            }
+            byte[] all = buf.toByteArray();
+            if (all.length < 6 || all[0] != 'G' || all[1] != 'I' || all[2] != 'F') return null;
+            android.graphics.Movie m = android.graphics.Movie.decodeByteArray(all, 0, all.length);
+            return m != null && m.duration() > 0 && m.width() > 0 && m.height() > 0 ? m : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Bitmap firstFrame(android.graphics.Movie m) {
+        Bitmap b = Bitmap.createBitmap(m.width(), m.height(), Bitmap.Config.ARGB_8888);
+        m.setTime(0);
+        m.draw(new Canvas(b), 0, 0);
+        return b;
+    }
     private boolean pendVideo, pendSave, pendShort;
     private int pendSide = 1;
 
@@ -439,12 +472,14 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Other picture", (d, w) -> pickPhoto())
                 .setPositiveButton("Seal it", (d, w) ->
-                        makeEnvelope(pendVideo, pendSave, pendSide, pendShort, photo, v.position()))
+                        makeEnvelope(pendVideo, pendSave, pendSide, pendShort, photo, v.position(), pendGif))
                 .show();
     }
 
     /** Builds the envelope animation off the main thread, then shares or saves it. */
-    private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro, Bitmap photo, float[] photoPos) {
+    @SuppressWarnings("deprecation")
+    private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro, Bitmap photo, float[] photoPos,
+                              android.graphics.Movie gif) {
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final int pageW = Math.round(EnvelopeAnim.W * 0.9f);
@@ -463,7 +498,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro, photo, photoPos);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro, photo, photoPos, gif);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;
