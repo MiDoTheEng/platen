@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +35,20 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/Platen.apk"
 
+      # The newest APK, always at the same link:
+      # https://github.com/MiDoTheEng/platen/releases/latest/download/Platen.apk
+      # (releases don't count toward the account's artifact storage)
+      - name: Publish the APK as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create latest out/Platen.apk --repo "$GITHUB_REPOSITORY" \
+            --title "Platen (latest build)" --notes "Built from ${GITHUB_SHA::7}. Install Platen.apk below." --latest
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: Platen-APK
           path: out/Platen.apk
+          retention-days: 3
