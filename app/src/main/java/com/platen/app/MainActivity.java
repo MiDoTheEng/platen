@@ -124,7 +124,10 @@ public class MainActivity extends Activity implements TypewriterView.Host {
             pendGif = loadGif(data.getData());
             Bitmap photo = pendGif != null ? firstFrame(pendGif) : loadPhoto(data.getData());
             if (photo == null) Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show();
+            else if (photoPages != null) photoPicked(photo, pendGif);
             else placePhoto(photo);
+        } else if (photoPages != null && photoPages.isEmpty()) {
+            photoPages = null; // gave up on picking the first photo
         }
     }
 
@@ -284,11 +287,8 @@ public class MainActivity extends Activity implements TypewriterView.Host {
 
     @Override
     public void onEnvelope() {
-        if (editor == null || current == null || current.text.trim().isEmpty()) {
-            Toast.makeText(this, "Type something first", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        pickEnvelope();
+        if (editor == null || current == null) return;
+        pickEnvelope(); // with no writing, the letter can still be photos only
     }
 
     @Override
@@ -331,6 +331,21 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = (int) (22 * dp);
         box.setPadding(pad, (int) (6 * dp), pad, 0);
+        boolean hasText = current != null && !current.text.trim().isEmpty();
+        android.widget.RadioGroup kind = new android.widget.RadioGroup(this);
+        kind.setOrientation(android.widget.RadioGroup.HORIZONTAL);
+        android.widget.RadioButton kWriting = new android.widget.RadioButton(this);
+        kWriting.setText("My writing");
+        kWriting.setId(android.view.View.generateViewId());
+        kWriting.setEnabled(hasText);
+        android.widget.RadioButton kPhotos = new android.widget.RadioButton(this);
+        kPhotos.setText("Photos only (pages)");
+        kPhotos.setId(android.view.View.generateViewId());
+        kind.addView(kWriting);
+        kind.addView(kPhotos);
+        if (hasText && !prefs.getBoolean("envPhotos", false)) kWriting.setChecked(true);
+        else kPhotos.setChecked(true);
+        box.addView(kind);
         android.widget.RadioGroup g = new android.widget.RadioGroup(this);
         String[] names = {"Right", "Centre", "Left"};
         int[] map = {2, 1, 0};
@@ -356,21 +371,195 @@ public class MainActivity extends Activity implements TypewriterView.Host {
                 .setNeutralButton("Add picture / GIF…", (d, w) -> {
                     android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
                     int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
-                    prefs.edit().putInt("envSide", side).putBoolean("envShort", skip.isChecked()).apply();
+                    boolean photos = kPhotos.isChecked();
+                    prefs.edit().putInt("envSide", side).putBoolean("envShort", skip.isChecked())
+                            .putBoolean("envPhotos", photos).apply();
                     pendVideo = video;
                     pendSave = save;
                     pendSide = side;
                     pendShort = skip.isChecked();
-                    pickPhoto();
+                    if (photos) startPhotoPages();
+                    else {
+                        photoPages = null;
+                        pickPhoto();
+                    }
                 })
                 .setPositiveButton("Seal it", (d, w) -> {
                     android.view.View v = g.findViewById(g.getCheckedRadioButtonId());
                     int side = v != null && v.getTag() instanceof Integer ? (Integer) v.getTag() : 1;
                     boolean shortIntro = skip.isChecked();
-                    prefs.edit().putInt("envSide", side).putBoolean("envShort", shortIntro).apply();
-                    makeEnvelope(video, save, side, shortIntro, null, null, null);
+                    boolean photos = kPhotos.isChecked();
+                    prefs.edit().putInt("envSide", side).putBoolean("envShort", shortIntro)
+                            .putBoolean("envPhotos", photos).apply();
+                    pendVideo = video;
+                    pendSave = save;
+                    pendSide = side;
+                    pendShort = shortIntro;
+                    if (photos) startPhotoPages();
+                    else {
+                        photoPages = null;
+                        makeEnvelope(video, save, side, shortIntro, null, null, null);
+                    }
                 })
                 .show();
+    }
+
+    // ---------------------------------------------------------------- photos-only letters (pages)
+
+    private java.util.List<EnvelopeAnim.Page> photoPages; // non-null while building one
+    private int pageIdx, replaceIdx = -1;
+    private AlertDialog pageDialog;
+    private android.widget.FrameLayout pageHolder;
+    private android.widget.TextView pageLabel;
+    private LetterLayoutView pageView;
+
+    private void startPhotoPages() {
+        photoPages = new java.util.ArrayList<>();
+        pageIdx = 0;
+        replaceIdx = -1;
+        pickPhoto();
+    }
+
+    /** A picked photo becomes a new page (or replaces the current one), centred and large. */
+    @SuppressWarnings("deprecation")
+    private void photoPicked(Bitmap photo, android.graphics.Movie gif) {
+        if (replaceIdx >= 0 && replaceIdx < photoPages.size()) {
+            float[] pos = fitPos(photo, photoPages.get(replaceIdx).pos[2]);
+            photoPages.set(replaceIdx, new EnvelopeAnim.Page(photo, pos, gif));
+            pageIdx = replaceIdx;
+        } else {
+            photoPages.add(new EnvelopeAnim.Page(photo, fitPos(photo, 0.84f), gif));
+            pageIdx = photoPages.size() - 1;
+        }
+        replaceIdx = -1;
+        showPages();
+    }
+
+    /** Centred on the A4 page at the given width (narrower if the photo is too tall to fit). */
+    private static float[] fitPos(Bitmap photo, float width) {
+        float a4 = 1.4142f;
+        float w = width;
+        float h = w * photo.getHeight() / (float) photo.getWidth() / a4;
+        if (h > 0.86f) {
+            w *= 0.86f / h;
+            h = 0.86f;
+        }
+        return new float[]{(1 - w) / 2f, (1 - h) / 2f, w};
+    }
+
+    private void keepCurrentPosition() {
+        if (pageView != null && pageIdx < photoPages.size()) {
+            EnvelopeAnim.Page p = photoPages.get(pageIdx);
+            photoPages.set(pageIdx, new EnvelopeAnim.Page(p.photo, pageView.position(), p.gif));
+        }
+    }
+
+    /** The page builder: one page at a time, arrows between pages, add / change / remove. */
+    private void showPages() {
+        if (photoPages == null || photoPages.isEmpty() || editor == null) return;
+        float dp = getResources().getDisplayMetrics().density;
+        if (pageDialog == null || !pageDialog.isShowing()) {
+            android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+            box.setOrientation(android.widget.LinearLayout.VERTICAL);
+            box.setPadding((int) (12 * dp), (int) (4 * dp), (int) (12 * dp), 0);
+
+            android.widget.LinearLayout nav = new android.widget.LinearLayout(this);
+            nav.setGravity(android.view.Gravity.CENTER);
+            android.widget.Button prev = smallButton("◀");
+            android.widget.Button next = smallButton("▶");
+            pageLabel = new android.widget.TextView(this);
+            pageLabel.setTextSize(15);
+            pageLabel.setGravity(android.view.Gravity.CENTER);
+            pageLabel.setPadding((int) (16 * dp), 0, (int) (16 * dp), 0);
+            nav.addView(prev);
+            nav.addView(pageLabel);
+            nav.addView(next);
+            box.addView(nav);
+
+            android.widget.LinearLayout acts = new android.widget.LinearLayout(this);
+            acts.setGravity(android.view.Gravity.CENTER);
+            android.widget.Button change = smallButton("Change photo");
+            android.widget.Button remove = smallButton("Remove page");
+            acts.addView(change);
+            acts.addView(remove);
+            box.addView(acts);
+
+            pageHolder = new android.widget.FrameLayout(this);
+            box.addView(pageHolder, new android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            prev.setOnClickListener(v -> {
+                if (pageIdx > 0) {
+                    keepCurrentPosition();
+                    pageIdx--;
+                    refreshPage();
+                }
+            });
+            next.setOnClickListener(v -> {
+                if (pageIdx < photoPages.size() - 1) {
+                    keepCurrentPosition();
+                    pageIdx++;
+                    refreshPage();
+                }
+            });
+            change.setOnClickListener(v -> {
+                keepCurrentPosition();
+                replaceIdx = pageIdx;
+                pickPhoto();
+            });
+            remove.setOnClickListener(v -> {
+                if (photoPages.size() <= 1) {
+                    Toast.makeText(this, "A letter needs at least one page", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                photoPages.remove(pageIdx);
+                pageIdx = Math.min(pageIdx, photoPages.size() - 1);
+                refreshPage();
+            });
+
+            pageDialog = new AlertDialog.Builder(this)
+                    .setTitle("Photo letter")
+                    .setView(box)
+                    .setNegativeButton("Cancel", (d, w) -> photoPages = null)
+                    .setNeutralButton("+ Add page", null)
+                    .setPositiveButton("Seal it", null)
+                    .setCancelable(false)
+                    .create();
+            pageDialog.show();
+            // these two keep the builder open (adding a page) or check before sealing
+            pageDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                keepCurrentPosition();
+                replaceIdx = -1;
+                pickPhoto();
+            });
+            pageDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                keepCurrentPosition();
+                java.util.List<EnvelopeAnim.Page> pages = photoPages;
+                photoPages = null;
+                pageDialog.dismiss();
+                pageView = null;
+                makePhotoEnvelope(pages);
+            });
+        }
+        refreshPage();
+    }
+
+    private void refreshPage() {
+        if (photoPages == null || photoPages.isEmpty()) return;
+        EnvelopeAnim.Page p = photoPages.get(pageIdx);
+        Bitmap preview = EnvelopeAnim.blankPreview(editor.paperColor());
+        pageView = new LetterLayoutView(this, preview, p.photo, p.pos);
+        pageHolder.removeAllViews();
+        pageHolder.addView(pageView);
+        pageLabel.setText("Page " + (pageIdx + 1) + " of " + photoPages.size());
+    }
+
+    private android.widget.Button smallButton(String label) {
+        android.widget.Button b = new android.widget.Button(this, null, android.R.attr.borderlessButtonStyle);
+        b.setText(label);
+        b.setAllCaps(false);
+        return b;
     }
 
     // ---------------------------------------------------------------- a picture on the letter
@@ -477,9 +666,18 @@ public class MainActivity extends Activity implements TypewriterView.Host {
     }
 
     /** Builds the envelope animation off the main thread, then shares or saves it. */
+    private void makePhotoEnvelope(java.util.List<EnvelopeAnim.Page> pages) {
+        photoLetter = pages;
+        makeEnvelope(pendVideo, pendSave, pendSide, pendShort, null, null, null);
+    }
+
+    private java.util.List<EnvelopeAnim.Page> photoLetter; // the pages for the letter being sealed
+
     @SuppressWarnings("deprecation")
     private void makeEnvelope(boolean video, boolean save, int side, boolean shortIntro, Bitmap photo, float[] photoPos,
                               android.graphics.Movie gif) {
+        final java.util.List<EnvelopeAnim.Page> letterPages = photoLetter;
+        photoLetter = null;
         if (editor == null) return;
         // the page at the width it fills on screen in the video, so it stays sharp
         final int pageW = Math.round(EnvelopeAnim.W * 0.9f);
@@ -498,7 +696,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         new Thread(() -> {
             boolean ok;
             try {
-                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro, photo, photoPos, gif);
+                EnvelopeAnim anim = new EnvelopeAnim(page, lines, lamp, side, shortIntro, photo, photoPos, gif, letterPages);
                 if (video) AnimWriter.writeVideo(anim, out);
                 else AnimWriter.writeGif(anim, out);
                 ok = out.length() > 0;

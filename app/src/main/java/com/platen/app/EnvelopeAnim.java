@@ -46,15 +46,34 @@ final class EnvelopeAnim {
     private final float ecx = W / 2f, ecy = H * 0.52f;
     private final boolean lamp;
     private final int side;
+    private boolean photosOnly;
     private final java.util.List<Rect> lineRects; // each typed line in the page bitmap
     private final Bitmap photo;      // an optional picture on the letter
     private final float[] photoPos;  // its left, top, width as fractions of the sheet
     private final android.graphics.Movie gif; // when the picture is an animated GIF
     private final Paint gifPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    /** True when an animated GIF plays on the open letter (so its last seconds keep changing). */
+    /** One page of a photos-only letter: a picture, where it sits ({left, top, width} fractions), maybe a GIF. */
+    static final class Page {
+        final Bitmap photo;
+        final float[] pos;
+        final android.graphics.Movie gif;
+
+        Page(Bitmap photo, float[] pos, android.graphics.Movie gif) {
+            this.photo = photo;
+            this.pos = pos;
+            this.gif = gif != null && gif.duration() > 0 ? gif : null;
+        }
+    }
+
+    private static final float T_TURN = 0.9f; // one page sliding away to show the next
+    private final java.util.List<Page> pages = new java.util.ArrayList<>();
+    private final java.util.List<Bitmap> sheets = new java.util.ArrayList<>();
+    private float[] holds;
+
+    /** True when the open letter keeps changing: a GIF plays, or more pages follow. */
     boolean hasMovingPicture() {
-        return gif != null;
+        return gif != null || pages.size() > 1 || (pages.size() == 1 && pages.get(0).gif != null);
     }
 
     private final Bitmap bg, sheet, sheetBack, envFront, envBack, envInside, flapOut, flapIn, packet;
@@ -70,6 +89,15 @@ final class EnvelopeAnim {
     /** side: 0 left, 1 centre, 2 right — how each line of writing sits on the A4 page. */
     EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro,
                  Bitmap photo, float[] photoPos, android.graphics.Movie gif) {
+        this(page, lines, lamp, side, shortIntro, photo, photoPos, gif, null);
+    }
+
+    /**
+     * photoPages: a photos-only letter, one picture per page (no writing). The envelope opens once,
+     * the first page unfolds, then each page slides away to show the next.
+     */
+    EnvelopeAnim(Bitmap page, java.util.List<Rect> lines, boolean lamp, int side, boolean shortIntro,
+                 Bitmap photo, float[] photoPos, android.graphics.Movie gif, java.util.List<Page> photoPages) {
         this.lamp = lamp;
         this.photo = photo;
         this.photoPos = photoPos;
@@ -77,9 +105,20 @@ final class EnvelopeAnim {
         this.lineRects = lines;
         this.side = side;
         t0 = shortIntro ? T_FLIP1 - 0.5f : 0;
-        // with a GIF on the letter, stay on the open letter long enough to watch it loop (up to 8 s)
-        float hold = this.gif == null ? T_HOLD : Math.max(T_HOLD, Math.min(8f, this.gif.duration() / 1000f * 2f));
-        duration = T_MID1 + hold - t0;
+        photosOnly = photoPages != null && !photoPages.isEmpty();
+        if (photosOnly) pages.addAll(photoPages);
+        else pages.add(new Page(photo, photoPos, this.gif));
+        // how long each open page stays: a GIF long enough to loop (up to 8 s), the last page longest
+        int np = pages.size();
+        holds = new float[np];
+        float total = 0;
+        for (int k = 0; k < np; k++) {
+            android.graphics.Movie g = pages.get(k).gif;
+            float base = k == np - 1 ? T_HOLD : 2.2f;
+            holds[k] = g == null ? base : Math.max(base, Math.min(8f, g.duration() / 1000f * 2f));
+            total += holds[k] + (k < np - 1 ? T_TURN : 0);
+        }
+        duration = T_MID1 + total - t0;
         sw = W * 0.9f;
         sh = sw * 1.4142f;
         qw = sw / 2f;
@@ -89,7 +128,8 @@ final class EnvelopeAnim {
         Bitmap grain = makeGrain();
         int paper = page.getPixel(2, page.getHeight() - 3); // the empty paper below the writing
         bg = makeBackground();
-        sheet = makeSheet(page, paper, grain);
+        for (Page pg : pages) sheets.add(makeSheet(page, paper, grain, pg));
+        sheet = sheets.get(0);
         sheetBack = makeSheetBack(paper, grain);
         envFront = makeEnvFront(grain);
         envBack = makeEnvBack(grain);
@@ -217,22 +257,21 @@ final class EnvelopeAnim {
         }
 
         if (t >= T_MID1) { // fully open: one whole sheet, no seam where the halves met
-            float x0 = cx - sw / 2f, top0 = cy - sh / 2f;
-            shadow(c, x0, top0, sw, sh, 1f);
-            rf.set(x0, top0, x0 + sw, top0 + sh);
-            c.drawBitmap(sheet, null, rf, fp);
-            if (gif != null) { // the GIF plays in its place on the open letter
-                float pw = photoPos[2] * sw, ph = pw * gif.height() / (float) Math.max(1, gif.width());
-                float gx = x0 + photoPos[0] * sw, gy = top0 + photoPos[1] * sh;
-                int ms = (int) ((t - T_MID1) * 1000) % Math.max(1, gif.duration());
-                gif.setTime(ms);
-                if (lamp) gifPaint.setColorFilter(new LightingColorFilter(0xC8B4AC, 0));
-                c.save();
-                c.clipRect(gx, gy, gx + pw, gy + ph);
-                c.translate(gx, gy);
-                c.scale(pw / Math.max(1, gif.width()), ph / Math.max(1, gif.height()));
-                gif.draw(c, 0, 0, gifPaint);
-                c.restore();
+            float u = t - T_MID1;
+            int np = pages.size();
+            for (int k = 0; k < np; k++) {
+                if (u < holds[k] || k == np - 1) {
+                    flatPage(c, k, u, 0, 0, 0);
+                    return;
+                }
+                u -= holds[k];
+                if (u < T_TURN) { // this page slides off to the left, the next one lies underneath
+                    float e = easeInOut(u / T_TURN);
+                    flatPage(c, k + 1, -1, 0, 0, 0);
+                    flatPage(c, k, holds[k], -e * W * 1.2f, -60 * (float) Math.sin(PI * e), -12 * e);
+                    return;
+                }
+                u -= T_TURN;
             }
             return;
         }
@@ -258,6 +297,44 @@ final class EnvelopeAnim {
     }
 
     // ================================================================= pieces
+
+    /** Page k lying open (moved by dx, dy and turned by deg); its GIF plays at local time u (u < 0: first frame). */
+    private void flatPage(Canvas c, int k, float u, float dx, float dy, float deg) {
+        float x0 = cx() - sw / 2f, top0 = H / 2f - sh / 2f;
+        c.save();
+        c.translate(dx, dy);
+        if (deg != 0) c.rotate(deg, W / 2f, H / 2f);
+        shadow(c, x0, top0, sw, sh, 1f);
+        rf.set(x0, top0, x0 + sw, top0 + sh);
+        c.drawBitmap(sheets.get(k), null, rf, fp);
+        Page pg = pages.get(k);
+        if (pg.gif != null && u >= 0 && pg.pos != null) { // the GIF plays in its place
+            android.graphics.Movie g = pg.gif;
+            float pw = pg.pos[2] * sw, ph = pw * g.height() / (float) Math.max(1, g.width());
+            float gx = x0 + pg.pos[0] * sw, gy = top0 + pg.pos[1] * sh;
+            g.setTime((int) (u * 1000) % Math.max(1, g.duration()));
+            if (lamp) gifPaint.setColorFilter(new LightingColorFilter(0xC8B4AC, 0));
+            c.save();
+            c.clipRect(gx, gy, gx + pw, gy + ph);
+            c.translate(gx, gy);
+            c.scale(pw / Math.max(1, g.width()), ph / Math.max(1, g.height()));
+            g.draw(c, 0, 0, gifPaint);
+            c.restore();
+        }
+        c.restore();
+    }
+
+    private static float cx() {
+        return W / 2f;
+    }
+
+    /** A blank A4 sheet in the letter's paper colour, as a preview for placing a photo on a page. */
+    static Bitmap blankPreview(int paper) {
+        int w = Math.round(W * 0.9f), h = Math.round(w * 1.4142f);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        b.eraseColor(paper);
+        return b;
+    }
 
     private void flap(Canvas c, float left, float top, float theta) {
         float cos = (float) Math.cos(theta), sin = (float) Math.sin(theta);
@@ -428,13 +505,13 @@ final class EnvelopeAnim {
     }
 
     /** The A4 sheet: writing, the picture (if any), lamp light, paper grain. */
-    private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain) {
+    private Bitmap makeSheet(Bitmap page, int paper, Bitmap grain, Page pg) {
         int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.drawColor(paper);
-        drawWriting(c, page, lineRects, side, w, h, paper);
-        if (photo != null && photoPos != null) drawPhoto(c, photo, photoPos, w, h);
+        if (!photosOnly) drawWriting(c, page, lineRects, side, w, h, paper);
+        if (pg.photo != null && pg.pos != null) drawPhoto(c, pg.photo, pg.pos, w, h);
         if (lamp) { // lamp mode: warm light falling on the sheet, dimmer toward the edges
             Paint lp = new Paint(Paint.ANTI_ALIAS_FLAG);
             lp.setShader(new RadialGradient(w * 0.5f, h * 0.28f, h * 0.8f,

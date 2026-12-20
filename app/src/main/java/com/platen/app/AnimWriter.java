@@ -297,6 +297,16 @@ final class AnimWriter {
                     anim.draw(c, t);
                     index(frame, px, idx, lutH, false);
                     int[] box = firstH ? new int[]{0, 0, GW, GH} : diffBox(idx, prev);
+                    if (box != null && !firstH && box[2] * box[3] > GW * GH * 3 / 10) {
+                        // a big change (a page sliding away to the next): fresh colours for this frame
+                        frame.getPixels(px, 0, GW, 0, 0, GW, GH);
+                        int[] hn = new int[32768];
+                        for (int v : px) hn[rgb15(v)]++;
+                        palH = medianCut(hn, 256);
+                        lutH = buildLut(palH);
+                        index(frame, px, idx, lutH, false);
+                        box = new int[]{0, 0, GW, GH};
+                    }
                     if (box == null) {
                         if (pend != null) pend.delay += 8;
                     } else {
