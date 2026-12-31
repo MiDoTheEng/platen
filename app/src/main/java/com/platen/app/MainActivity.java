@@ -343,7 +343,7 @@ public class MainActivity extends Activity implements TypewriterView.Host {
         kPhotos.setId(android.view.View.generateViewId());
         kind.addView(kWriting);
         kind.addView(kPhotos);
-        if (hasText && !prefs.getBoolean("envPhotos", false)) kWriting.setChecked(true);
+        if (hasText) kWriting.setChecked(true); // a page with writing always starts on "My writing"
         else kPhotos.setChecked(true);
         box.addView(kind);
         android.widget.RadioGroup g = new android.widget.RadioGroup(this);
