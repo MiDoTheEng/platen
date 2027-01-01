@@ -671,18 +671,12 @@ final class EnvelopeAnim {
         return out;
     }
 
-    /** The other side of the sheet: blank, with the writing faintly showing through. */
+    /** The other side of the sheet: blank paper. */
     private Bitmap makeSheetBack(int paper, Bitmap grain) {
         int w = Math.round(sw), h = Math.round(sh);
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        c.drawColor(shade(paper, 0.96f));
-        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-        p.setAlpha(14);
-        c.save();
-        c.scale(-1, 1, w / 2f, 0);
-        c.drawBitmap(sheet, 0, 0, p);
-        c.restore();
+        c.drawColor(shade(paper, 0.96f)); // plain paper: nothing shows through while folded
         c.drawRect(0, 0, w, h, grainPaint(grain));
         return b;
     }
